@@ -25,8 +25,9 @@ Fixed and covered by regression tests:
 - **SEC-005:** write tools support `WIKI_WRITE_ALLOW_FOLDERS` folder-prefix allowlists and protect `index`/`changelog` from destructive writes by default (`WIKI_PROTECTED_PAGES`).
 - **OPS-004:** HTTP MCP POSTs have a dependency-free per-IP fixed-window rate limit (`MCP_RATE_LIMIT_PER_MINUTE`, default 120).
 - **BUG-005:** rename now handles GitHub API errors explicitly and performs best-effort destination rollback if old-path cleanup fails (the Contents API still has no truly atomic rename).
+- **DEP-001:** direct runtime dependencies are pinned (`mcp==1.30.0`, `httpx==0.29.0`) for reproducible Docker/Render deploys.
 
-Remaining high-priority work is tracked below, especially dependency pinning, deeper write integration coverage, and documentation drift.
+Remaining high-priority work is tracked below, especially deeper write integration coverage and documentation drift.
 
 ---
 
