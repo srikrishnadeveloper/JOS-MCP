@@ -1871,24 +1871,48 @@ async def rename_page(
         return "Error: source and destination are the same."
 
     # Check destination doesn't already exist
-    existing = await writer.get_file(new_rel)
+    try:
+        existing = await writer.get_file(new_rel)
+    except GitHubWriteError as e:
+        return f"Error checking destination: {e}"
     if existing is not None:
         return f"Error: destination already exists: {new_rel}"
 
     # Read current content from GitHub (authoritative)
-    current = await writer.get_file(old_rel)
+    try:
+        current = await writer.get_file(old_rel)
+    except GitHubWriteError as e:
+        return f"Error reading source: {e}"
     if current is None:
         return f"Error: source not found on GitHub: {old_rel}"
     content, old_sha = current
 
-    # Create new file
+    # Create new file. The Contents API has no atomic rename, so if the old-path
+    # cleanup fails, best-effort rollback removes the newly created destination.
     msg = f"chatgpt: rename {old_rel} → {new_rel}"
     if reason:
         msg += f" — {reason[:120]}"
-    await writer.put_file(new_rel, content, msg)
+    try:
+        put_result = await writer.put_file(new_rel, content, msg)
+    except GitHubWriteError as e:
+        return f"Error creating destination: {e}"
 
-    # Delete old file
-    await writer.delete_file(old_rel, f"chatgpt: cleanup old path after rename to {new_rel}", old_sha)
+    try:
+        await writer.delete_file(old_rel, f"chatgpt: cleanup old path after rename to {new_rel}", old_sha)
+    except GitHubWriteError as e:
+        new_sha = put_result.get("content", {}).get("sha")
+        rollback_error = ""
+        if new_sha:
+            try:
+                await writer.delete_file(new_rel, "chatgpt: rollback failed rename destination", new_sha)
+            except GitHubWriteError as rollback_exc:
+                rollback_error = str(rollback_exc)
+        if rollback_error:
+            return (
+                f"Error: rename failed while deleting {old_rel}, and rollback of {new_rel} also failed. "
+                "Manual cleanup may be required."
+            )
+        return f"Error: rename failed while deleting {old_rel}; destination was rolled back."
 
     _deindex_page_in_engine(engine, page)
 

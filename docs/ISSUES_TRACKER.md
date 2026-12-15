@@ -3,7 +3,7 @@
 **Audit date:** 2026-06-08  
 **Re-audit (pass 2):** 2026-06-08 — full tree rescan (39 files; widgets/images confirmed removed)  
 **Scope:** Every file under `opensource/` — security, bugs, docs drift, dead code, ops gaps  
-**Test baseline:** `python mcp-server/test_server.py` → **95/95 passed**; `python mcp-server/test_notion_sync.py` → **48/48 passed**
+**Test baseline:** `python mcp-server/test_server.py` → **97/97 passed**; `python mcp-server/test_notion_sync.py` → **48/48 passed**
 
 Use this file to track fixes before a public release. Severity: **CRITICAL** → **INFO**.
 
@@ -24,8 +24,9 @@ Fixed and covered by regression tests:
 - **OPS-002:** CI now runs on pushes to `main` as well as pull requests.
 - **SEC-005:** write tools support `WIKI_WRITE_ALLOW_FOLDERS` folder-prefix allowlists and protect `index`/`changelog` from destructive writes by default (`WIKI_PROTECTED_PAGES`).
 - **OPS-004:** HTTP MCP POSTs have a dependency-free per-IP fixed-window rate limit (`MCP_RATE_LIMIT_PER_MINUTE`, default 120).
+- **BUG-005:** rename now handles GitHub API errors explicitly and performs best-effort destination rollback if old-path cleanup fails (the Contents API still has no truly atomic rename).
 
-Remaining high-priority work is tracked below, especially non-atomic rename behavior, dependency pinning, deeper write integration coverage, and documentation drift.
+Remaining high-priority work is tracked below, especially dependency pinning, deeper write integration coverage, and documentation drift.
 
 ---
 

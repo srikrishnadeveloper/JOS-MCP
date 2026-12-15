@@ -337,7 +337,45 @@ def main():
     test("update_page refreshes body from GitHub", updated_engine.get_page("task-tracker").body == "replacement zebraunicorn body")
     test("update_page refreshes search index", "projects/task-tracker" in updated_engine.word_index.get("zebraunicorn", set()))
 
-    print("\n15. GitHub error sanitization")
+    print("\n17. Rename rollback behavior")
+    class RenameWriter:
+        def __init__(self):
+            self.deleted = []
+
+        async def get_file(self, path):
+            if path.endswith("/renamed-task.md"):
+                return None
+            return ("# Task Tracker\nbody", "old-sha")
+
+        async def put_file(self, path, content, message, sha=None):
+            return {"content": {"sha": "new-sha"}}
+
+        async def delete_file(self, path, message, sha):
+            self.deleted.append(path)
+            if path.endswith("/task-tracker.md"):
+                raise writer_mod.GitHubWriteError("delete failed")
+            return {}
+
+    old_engine = srv._engine
+    old_get_writer = srv.get_writer
+    old_write_local_copy = srv._write_local_copy
+    old_delete_local_copy = srv._delete_local_copy
+    rename_writer = RenameWriter()
+    srv._engine = WikiEngine(WIKI_DIR)
+    srv.get_writer = lambda: rename_writer
+    srv._write_local_copy = lambda folder, stem, content: None
+    srv._delete_local_copy = lambda folder, stem: None
+    try:
+        rename_result = asyncio.run(srv.rename_page("task-tracker", new_name="renamed-task"))
+    finally:
+        srv._engine = old_engine
+        srv.get_writer = old_get_writer
+        srv._write_local_copy = old_write_local_copy
+        srv._delete_local_copy = old_delete_local_copy
+    test("rename reports rollback after delete failure", "rolled back" in rename_result, rename_result)
+    test("rename rollback deletes destination", "wiki/projects/renamed-task.md" in rename_writer.deleted, repr(rename_writer.deleted))
+
+    print("\n18. GitHub error sanitization")
     response = writer_mod.httpx.Response(500, text="sensitive upstream detail")
     api_err = writer_mod._github_api_error("PUT", "wiki/topics/x.md", response)
     test("GitHub response body hidden from client error", "sensitive upstream detail" not in str(api_err), str(api_err))
