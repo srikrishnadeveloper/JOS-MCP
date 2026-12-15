@@ -25,6 +25,7 @@ from server import (
     _truncate,
     _validate_folder_path,
     _normalize_folder,
+    _local_page_path,
 )
 
 PASS = 0
@@ -115,6 +116,7 @@ def main():
     test("_validate_folder_path('..') rejected", _validate_folder_path("../x") is not None)
     test("_validate_folder_path('root') rejected", _validate_folder_path("root") is not None)
     test("_normalize_folder strips slashes", _normalize_folder("/people/") == "people")
+    test("root local page path stays at wiki root", _local_page_path("root", "index") == WIKI_DIR / "index.md")
 
     print("\n7. Truncation and Edge Cases")
     test("truncate short", _truncate("hello", 100) == "hello")

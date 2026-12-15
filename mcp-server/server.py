@@ -1144,10 +1144,15 @@ def _validate_page_name(name: str) -> str | None:
     return None
 
 
+def _folder_rel(folder: str) -> str:
+    """Filesystem folder fragment; the synthetic root label means wiki/ itself."""
+    return "" if folder in ("", ".", "root") else _normalize_folder(folder)
+
+
 def _local_folder_path(folder: str) -> Path:
     """Resolve wiki/<folder> and refuse paths that escape WIKI_DIR."""
     root = WIKI_DIR.resolve()
-    path = (root / _normalize_folder(folder)).resolve()
+    path = (root / _folder_rel(folder)).resolve()
     if not path.is_relative_to(root):
         raise ValueError(f"path escapes wiki directory: {folder}")
     return path
