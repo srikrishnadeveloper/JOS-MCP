@@ -78,6 +78,22 @@ def main() -> bool:
         pages, issues, stats = wiki_health.scan_wiki(root)
         test("changelog demo history not warning", not any("demo marker" in i.message for i in issues), messages(issues))
 
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        jwt_value = "eyJhbGciOiJIUzI1NiJ9." + ("payloadvalue" * 2) + "." + ("signaturevalue" * 2)
+        secret_body = (
+            "AIza" + "A" * 35 + "\n"
+            + jwt_value + "\n"
+            + "ghp_" + "a" * 30 + "\n"
+            + "ntn_" + "n" * 30 + "\n"
+        )
+        write(root, "secrets.md", "---\ntitle: Secrets\n---\n" + secret_body)
+        pages, issues, stats = wiki_health.scan_wiki(root)
+        text = messages(issues)
+        test("secret-like credentials are errors", stats["errors"] >= 4, text)
+        test("google key scan does not leak value", "AIza" + "A" * 35 not in text, text)
+        test("github token scan does not leak value", "ghp_" + "a" * 30 not in text, text)
+
     print(f"\n{'=' * 60}")
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed")
     print("=" * 60)

@@ -20,6 +20,14 @@ import yaml
 WIKILINK_RE = re.compile(r"\[\[([^\]\|#]+?)(?:\#[^\]\|]+)?(?:\|[^\]]+)?\]\]")
 ESCAPED_WIKILINK_RE = re.compile(r"\\\[\\\[.+?\\\]\\\]")
 DEMO_MARKERS = ("alex dev", "fictional demo", "demo wiki")
+SECRET_PATTERNS = {
+    "Google API key": re.compile(r"AIza[0-9A-Za-z_-]{35}"),
+    "JWT credential": re.compile(r"eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),
+    "GitHub token": re.compile(r"(?:ghp|github_pat)_[A-Za-z0-9_]{20,}"),
+    "Notion integration token": re.compile(r"ntn_[A-Za-z0-9]{20,}"),
+    "Slack token": re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}"),
+    "AWS access key": re.compile(r"AKIA[0-9A-Z]{16}"),
+}
 
 
 @dataclass
@@ -110,6 +118,10 @@ def scan_wiki(root: Path) -> tuple[list[PageInfo], list[Issue], dict[str, int]]:
             issues.append(Issue("warning", rel, "empty page body"))
         if ESCAPED_WIKILINK_RE.search(body):
             issues.append(Issue("warning", rel, "contains escaped wikilinks (\\[[...\\]])"))
+        for secret_name, secret_pattern in SECRET_PATTERNS.items():
+            if secret_pattern.search(text):
+                issues.append(Issue("error", rel, f"contains possible {secret_name}; redact it before publishing"))
+
         lowered = body.lower()
         scan_demo_markers = path.name not in {"changelog.md", "log.md"}
         for marker in DEMO_MARKERS if scan_demo_markers else ():
