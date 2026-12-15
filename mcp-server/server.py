@@ -532,6 +532,46 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
         return response
 
 
+class RateLimitMiddleware(BaseHTTPMiddleware):
+    """Small fixed-window limiter for MCP POSTs, keyed by client IP.
+
+    This is intentionally dependency-free and best-effort (per-process memory).
+    It limits write/read tool invocation volume without affecting SSE streams,
+    health checks, or the root endpoint. Set MCP_RATE_LIMIT_PER_MINUTE=0 to
+    disable it.
+    """
+
+    def __init__(self, app, limit_per_minute: int = 120):
+        super().__init__(app)
+        self.limit = limit_per_minute
+        self.window = 60.0
+        self._hits: dict[str, tuple[int, float]] = {}
+
+    async def dispatch(self, request: Request, call_next):
+        if self.limit <= 0 or request.method != "POST" or not request.url.path.startswith("/mcp"):
+            return await call_next(request)
+
+        client = request.client.host if request.client else "unknown"
+        now = time.monotonic()
+        count, reset_at = self._hits.get(client, (0, now + self.window))
+        if now >= reset_at:
+            count, reset_at = 0, now + self.window
+        count += 1
+        self._hits[client] = (count, reset_at)
+
+        if len(self._hits) > 10_000:
+            self._hits = {ip: hit for ip, hit in self._hits.items() if hit[1] > now}
+
+        if count > self.limit:
+            retry = max(1, int(reset_at - now))
+            return JSONResponse(
+                {"error": "Rate limit exceeded"},
+                status_code=429,
+                headers={"Retry-After": str(retry)},
+            )
+        return await call_next(request)
+
+
 # ---------------------------------------------------------------------------
 # MCP Server
 # LEARN: FastMCP registers @mcp_server.tool() functions so AI clients can call them.
@@ -1122,9 +1162,61 @@ def _local_page_path(folder: str, name: str) -> Path:
 
 
 def _pages_in_folder(engine: WikiEngine, folder: str) -> list[WikiPage]:
-    """All indexed pages whose folder matches exactly (not nested children)."""
+    """All indexed pages in a folder, including nested child folders."""
     folder = _normalize_folder(folder)
-    return [p for p in engine.pages.values() if p.folder == folder]
+    return [
+        p for p in engine.pages.values()
+        if p.folder == folder or p.folder.startswith(folder + "/")
+    ]
+
+
+def _csv_env(name: str) -> list[str]:
+    return [part.strip() for part in os.environ.get(name, "").split(",") if part.strip()]
+
+
+def _write_folder_allowed(folder: str) -> bool:
+    """Optional write allowlist: comma-separated folder prefixes in WIKI_WRITE_ALLOW_FOLDERS."""
+    allowed = [_normalize_folder(p).lower() for p in _csv_env("WIKI_WRITE_ALLOW_FOLDERS")]
+    if not allowed:
+        return True
+    folder = _normalize_folder(folder).lower()
+    return any(folder == prefix or folder.startswith(prefix + "/") for prefix in allowed)
+
+
+def _protected_page_tokens() -> set[str]:
+    """Pages protected from destructive writes. Defaults to index/changelog; 'none' disables."""
+    raw = os.environ.get("WIKI_PROTECTED_PAGES")
+    tokens = _csv_env("WIKI_PROTECTED_PAGES") if raw is not None else ["index", "changelog"]
+    if any(t.lower() == "none" for t in tokens):
+        return set()
+    return {t.lower().removesuffix(".md").strip("/") for t in tokens}
+
+
+def _is_protected_page(page: WikiPage) -> bool:
+    tokens = _protected_page_tokens()
+    key = WikiEngine.key_for(page.folder, page.stem).lower()
+    return page.stem.lower() in tokens or key in tokens
+
+
+def _write_guard_folder(folder: str) -> str | None:
+    if not _write_folder_allowed(folder):
+        return f"writes to folder '{_normalize_folder(folder)}' are disabled by WIKI_WRITE_ALLOW_FOLDERS"
+    return None
+
+
+def _write_guard_page(page: WikiPage, *, destructive: bool = False) -> str | None:
+    if msg := _write_guard_folder(page.folder):
+        return msg
+    if destructive and _is_protected_page(page):
+        return f"page '{WikiEngine.key_for(page.folder, page.stem)}' is protected from destructive writes"
+    return None
+
+
+def _write_guard_pages(pages: list[WikiPage], *, destructive: bool = False) -> str | None:
+    for page in pages:
+        if msg := _write_guard_page(page, destructive=destructive):
+            return msg
+    return None
 
 
 def _local_folder_exists(folder: str) -> bool:
@@ -1289,6 +1381,8 @@ async def create_folder(
             return "Error: index_name is required when create_index_page=True."
         if msg := _validate_page_name(index_name):
             return f"Error: {msg}"
+    if msg := _write_guard_folder(folder):
+        return f"Error: {msg}"
 
     try:
         result = await writer.create_wiki_folder(
@@ -1359,10 +1453,14 @@ async def delete_folder(folder: str, reason: str) -> str:
     folder = _normalize_folder(folder)
     if msg := _validate_folder_path(folder):
         return f"Error: {msg}"
+    if msg := _write_guard_folder(folder):
+        return f"Error: {msg}"
 
     engine = _get_engine()
     pages = _pages_in_folder(engine, folder)
     page_count = len(pages)
+    if msg := _write_guard_pages(pages, destructive=True):
+        return f"Error: {msg}"
 
     try:
         deleted_paths = await writer.delete_wiki_folder(folder, reason=reason)
@@ -1402,12 +1500,16 @@ async def rename_folder(old_folder: str, new_folder: str, reason: str = "") -> s
     for label, path in (("old_folder", old_folder), ("new_folder", new_folder)):
         if msg := _validate_folder_path(path):
             return f"Error: invalid {label} — {msg}"
+        if msg := _write_guard_folder(path):
+            return f"Error: invalid {label} — {msg}"
 
     if old_folder == new_folder:
         return "Error: old_folder and new_folder are the same."
 
     engine = _get_engine()
     pages = _pages_in_folder(engine, old_folder)
+    if msg := _write_guard_pages(pages, destructive=True):
+        return f"Error: {msg}"
     if not pages and not _local_folder_exists(old_folder):
         return f"Error: source folder not found: {old_folder}"
 
@@ -1466,6 +1568,8 @@ async def create_page(
     if msg := _validate_page_name(name):
         return f"Error: {msg}"
     if msg := _validate_folder_path(folder):
+        return f"Error: {msg}"
+    if msg := _write_guard_folder(folder):
         return f"Error: {msg}"
 
     try:
@@ -1540,6 +1644,8 @@ async def update_page(name: str, content: str, reason: str = "") -> str:
     page = engine.get_page(name)
     if not page:
         return f"Page not found: {name}"
+    if msg := _write_guard_page(page):
+        return f"Error: {msg}"
 
     rel_path = _rel_path_for(page)
     try:
@@ -1593,6 +1699,8 @@ async def append_to_page(name: str, content: str, heading: str = "") -> str:
     page = engine.get_page(name)
     if not page:
         return f"Page not found: {name}"
+    if msg := _write_guard_page(page):
+        return f"Error: {msg}"
 
     rel_path = _rel_path_for(page)
     try:
@@ -1640,6 +1748,8 @@ async def delete_page(name: str, reason: str) -> str:
     page = engine.get_page(name)
     if not page:
         return f"Page not found: {name}"
+    if msg := _write_guard_page(page, destructive=True):
+        return f"Error: {msg}"
 
     rel_path = _rel_path_for(page)
     try:
@@ -1750,6 +1860,10 @@ async def rename_page(
     if msg := _validate_page_name(dst_name):
         return f"Error: {msg}"
     if msg := _validate_folder_path(dst_folder):
+        return f"Error: {msg}"
+    if msg := _write_guard_page(page, destructive=True):
+        return f"Error: {msg}"
+    if msg := _write_guard_folder(dst_folder):
         return f"Error: {msg}"
     new_rel = f"wiki/{dst_folder}/{dst_name}.md"
 
@@ -1936,17 +2050,23 @@ if __name__ == "__main__":
                     "[AUTH] MCP_ALLOW_QUERY_TOKEN=1 — query-string token auth accepted. The key travels "
                     "in URLs; treat connector URLs as secrets and rotate if exposed."
                 )
-            # Monkey-patch FastMCP app factories to inject auth middleware into uvicorn.
+            # Monkey-patch FastMCP app factories to inject auth + abuse controls into uvicorn.
             _orig_http = mcp_server.streamable_http_app
             _orig_sse = mcp_server.sse_app
+            try:
+                rate_limit = int(os.environ.get("MCP_RATE_LIMIT_PER_MINUTE", "120"))
+            except ValueError:
+                rate_limit = 120
+
+            def _secure_app(app):
+                secured = APIKeyMiddleware(app, api_key, allow_query_token)
+                return RateLimitMiddleware(secured, rate_limit)
 
             def _secured_http(*args, **kwargs):
-                app = _orig_http(*args, **kwargs)
-                return APIKeyMiddleware(app, api_key, allow_query_token)
+                return _secure_app(_orig_http(*args, **kwargs))
 
             def _secured_sse(*args, **kwargs):
-                app = _orig_sse(*args, **kwargs)
-                return APIKeyMiddleware(app, api_key, allow_query_token)
+                return _secure_app(_orig_sse(*args, **kwargs))
 
             mcp_server.streamable_http_app = _secured_http  # type: ignore[method-assign]
             mcp_server.sse_app = _secured_sse              # type: ignore[method-assign]

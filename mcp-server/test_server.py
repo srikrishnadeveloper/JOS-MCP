@@ -218,6 +218,15 @@ def main():
     c3 = TestClient(srv.APIKeyMiddleware(unconfigured_inner, None))
     test("unconfigured middleware fails closed", c3.get("/mcp").status_code == 503)
 
+    limited_inner = Starlette(routes=[Route("/mcp", _echo, methods=["GET", "POST"])])
+    limited = TestClient(srv.RateLimitMiddleware(limited_inner, 2))
+    test("rate limit allows requests under limit", limited.post("/mcp").status_code == 200)
+    test("rate limit allows request at limit", limited.post("/mcp").status_code == 200)
+    limited_response = limited.post("/mcp")
+    test("rate limit rejects over limit", limited_response.status_code == 429, str(limited_response.status_code))
+    test("rate limit has retry header", "Retry-After" in limited_response.headers)
+    test("rate limit does not affect GET stream setup", limited.get("/mcp").status_code == 200)
+
     print("\n12. Symlink containment")
     import tempfile
     with tempfile.TemporaryDirectory() as td:
@@ -269,7 +278,34 @@ def main():
         collision_ids = {r["page"] for r in collision_results}
         test("search returns both duplicate stems distinctly", collision_ids == {"alpha/duplicate", "beta/duplicate"}, repr(collision_ids))
 
-    print("\n15. Write-path correctness and index refresh")
+    print("\n15. Write authorization policy")
+    import os
+    policy_page = engine.get_page("task-tracker")
+    old_allow = os.environ.get("WIKI_WRITE_ALLOW_FOLDERS")
+    old_protected = os.environ.get("WIKI_PROTECTED_PAGES")
+    try:
+        os.environ["WIKI_WRITE_ALLOW_FOLDERS"] = "people"
+        test("folder allowlist blocks other folders", srv._write_guard_page(policy_page) is not None)
+        os.environ["WIKI_WRITE_ALLOW_FOLDERS"] = "projects"
+        test("folder allowlist permits matching folder", srv._write_guard_page(policy_page) is None)
+        os.environ.pop("WIKI_WRITE_ALLOW_FOLDERS", None)
+        os.environ.pop("WIKI_PROTECTED_PAGES", None)
+        protected_page = engine.get_page("index")
+        test("index destructive writes protected by default", srv._write_guard_page(protected_page, destructive=True) is not None)
+        test("index non-destructive writes still allowed", srv._write_guard_page(protected_page, destructive=False) is None)
+        os.environ["WIKI_PROTECTED_PAGES"] = "none"
+        test("protected pages can be explicitly disabled", srv._write_guard_page(protected_page, destructive=True) is None)
+    finally:
+        if old_allow is None:
+            os.environ.pop("WIKI_WRITE_ALLOW_FOLDERS", None)
+        else:
+            os.environ["WIKI_WRITE_ALLOW_FOLDERS"] = old_allow
+        if old_protected is None:
+            os.environ.pop("WIKI_PROTECTED_PAGES", None)
+        else:
+            os.environ["WIKI_PROTECTED_PAGES"] = old_protected
+
+    print("\n16. Write-path correctness and index refresh")
     import writer as writer_mod
     import inspect
     test("writer default branch is main", inspect.signature(writer_mod.GitHubWriter).parameters["branch"].default == "main")

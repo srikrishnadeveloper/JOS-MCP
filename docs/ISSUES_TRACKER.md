@@ -3,7 +3,7 @@
 **Audit date:** 2026-06-08  
 **Re-audit (pass 2):** 2026-06-08 — full tree rescan (39 files; widgets/images confirmed removed)  
 **Scope:** Every file under `opensource/` — security, bugs, docs drift, dead code, ops gaps  
-**Test baseline:** `python mcp-server/test_server.py` → **85/85 passed**; `python mcp-server/test_notion_sync.py` → **48/48 passed**
+**Test baseline:** `python mcp-server/test_server.py` → **95/95 passed**; `python mcp-server/test_notion_sync.py` → **48/48 passed**
 
 Use this file to track fixes before a public release. Severity: **CRITICAL** → **INFO**.
 
@@ -22,8 +22,10 @@ Fixed and covered by regression tests:
 - **BUG-004:** duplicate stems across folders are indexed under unique `folder/stem` keys; ambiguous bare stems no longer resolve to an arbitrary page.
 - **OPS-001:** Docker image runs as a non-root `wikibrain` user.
 - **OPS-002:** CI now runs on pushes to `main` as well as pull requests.
+- **SEC-005:** write tools support `WIKI_WRITE_ALLOW_FOLDERS` folder-prefix allowlists and protect `index`/`changelog` from destructive writes by default (`WIKI_PROTECTED_PAGES`).
+- **OPS-004:** HTTP MCP POSTs have a dependency-free per-IP fixed-window rate limit (`MCP_RATE_LIMIT_PER_MINUTE`, default 120).
 
-Remaining high-priority work is tracked below, especially SEC-005 write authorization policy, non-atomic rename behavior, rate limiting, dependency pinning, and broader write-path integration tests.
+Remaining high-priority work is tracked below, especially non-atomic rename behavior, dependency pinning, deeper write integration coverage, and documentation drift.
 
 ---
 
