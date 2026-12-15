@@ -38,6 +38,8 @@ from pathlib import Path
 from dataclasses import dataclass, field
 from collections import defaultdict
 from typing import Any
+
+import yaml
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -115,22 +117,19 @@ class WikiEngine:
 
     @staticmethod
     def _parse_frontmatter(text: str) -> tuple[dict, str]:
-        # LEARN: Many wiki pages start with YAML between --- lines (title, tags, dates).
+        """Parse standard YAML frontmatter without indexing metadata as body text."""
         if not text.startswith("---"):
             return {}, text
-        parts = text.split("---", 2)
-        if len(parts) < 3:
+        match = re.match(r"\A---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|\Z)", text)
+        if not match:
             return {}, text
-        fm = {}
-        for line in parts[1].strip().split("\n"):
-            if ":" not in line:
-                continue
-            key, val = line.split(":", 1)
-            key, val = key.strip(), val.strip()
-            if val.startswith("[") and val.endswith("]"):
-                val = [v.strip().strip("\"'") for v in val[1:-1].split(",") if v.strip()]
-            fm[key] = val
-        return fm, parts[2].strip()
+        try:
+            loaded = yaml.safe_load(match.group(1))
+        except yaml.YAMLError:
+            loaded = None
+        fm = loaded if isinstance(loaded, dict) else {}
+        fm = {str(k): v for k, v in fm.items()}
+        return fm, text[match.end():].strip()
 
     def _load(self):
         """Walk the wiki tree once and build pages + search indexes."""
@@ -154,12 +153,19 @@ class WikiEngine:
             fm, body = self._parse_frontmatter(text)
 
             title = fm.get("title", f.stem.replace("-", " ").title())
+            title = str(title)
             aliases = fm.get("aliases", [])
             if isinstance(aliases, str):
                 aliases = [aliases]
+            elif not isinstance(aliases, list):
+                aliases = [aliases] if aliases not in (None, "") else []
+            aliases = [str(a) for a in aliases if a not in (None, "")]
             tags = fm.get("tags", [])
             if isinstance(tags, str):
                 tags = [tags]
+            elif not isinstance(tags, list):
+                tags = [tags] if tags not in (None, "") else []
+            tags = [str(t) for t in tags if t not in (None, "")]
 
             wikilinks = [m.group(1).strip() for m in _WIKILINK_RE.finditer(body)]
 

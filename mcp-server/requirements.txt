@@ -2,3 +2,4 @@
 # Install: pip install -r requirements.txt
 mcp==1.30.0            # Model Context Protocol — FastMCP server framework (pinned for reproducible deploys)
 httpx==0.29.0          # async HTTP client — used by writer.py for GitHub API
+PyYAML==6.0.2          # safe YAML frontmatter parsing for wiki metadata

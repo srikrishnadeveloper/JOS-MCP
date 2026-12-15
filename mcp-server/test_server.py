@@ -61,7 +61,7 @@ def main():
     engine = WikiEngine(WIKI_DIR)
     n = len(engine.pages)
     test("Wiki directory exists", WIKI_DIR.exists())
-    test("Pages loaded", n >= 10, f"got {n}")
+    test("Pages loaded", n == 11, f"got {n}")
     test("Word index built", len(engine.word_index) > 50, f"got {len(engine.word_index)} words")
     test("Name map built", len(engine.name_map) > 15, f"got {len(engine.name_map)} entries")
 
@@ -105,7 +105,25 @@ def main():
     test("search('xyznonexistent123') empty", len(engine.search("xyznonexistent123")) == 0)
 
     folder_results = engine.search("react", folder="projects")
-    test("folder filter projects", all(r["folder"] == "projects" for r in folder_results) or len(folder_results) == 0)
+    test("folder filter projects", len(folder_results) > 0 and all(r["folder"] == "projects" for r in folder_results), f"got {folder_results}")
+
+
+    yaml_text = """---
+title: 'Project: Alpha'
+tags:
+  - react
+  - web
+aliases:
+  - Alpha Project
+---
+Body text
+"""
+    fm_yaml, body_yaml = WikiEngine._parse_frontmatter(yaml_text)
+    test("YAML colon title parsed", fm_yaml.get("title") == "Project: Alpha", repr(fm_yaml))
+    test("YAML multiline lists parsed", fm_yaml.get("tags") == ["react", "web"] and fm_yaml.get("aliases") == ["Alpha Project"], repr(fm_yaml))
+    test("YAML body excludes frontmatter", body_yaml == "Body text")
+    malformed_yaml, malformed_body = WikiEngine._parse_frontmatter("---\ntitle: [unclosed\n---\nBody\n")
+    test("malformed YAML frontmatter fails closed", malformed_yaml == {} and malformed_body == "Body", repr((malformed_yaml, malformed_body)))
 
     print("\n5. List Pages")
     test("list_pages() >= 10", len(engine.list_pages()) >= 10)
