@@ -1,0 +1,88 @@
+"""Unit tests for wiki_health.py using temporary markdown fixtures."""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+import wiki_health
+
+PASS = FAIL = TOTAL = 0
+
+
+def test(name: str, condition: bool, detail: str = ""):
+    global PASS, FAIL, TOTAL
+    TOTAL += 1
+    if condition:
+        PASS += 1
+        print(f"  OK  {name}")
+    else:
+        FAIL += 1
+        print(f"  FAIL {name} -- {detail}")
+
+
+def write(root: Path, rel: str, text: str) -> None:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def messages(issues):
+    return "\n".join(f"{i.severity}:{i.path}:{i.message}" for i in issues)
+
+
+def main() -> bool:
+    print("=" * 60)
+    print(" Wiki Health — Unit Tests")
+    print("=" * 60)
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        write(root, "index.md", "---\ntitle: Index\n---\n[[Target]]\n")
+        write(root, "target.md", "---\ntitle: Target\naliases: [Destination]\n---\nBody\n")
+        pages, issues, stats = wiki_health.scan_wiki(root)
+        test("clean fixture scans two pages", stats["pages"] == 2)
+        test("clean fixture has no errors", stats["errors"] == 0, messages(issues))
+        test("index inbound target is not orphan", not any(i.path == "target.md" and i.severity == "info" for i in issues))
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        write(root, "broken.md", "---\ntitle: Broken\n---\n[[missing-page]]\n")
+        write(root, "bad-yaml.md", "---\ntitle: Bad\nsources: [one, #unquoted]\n---\nBody\n")
+        write(root, "double.md", "---\ntitle: One\n---\n---\ntitle: Two\n---\nBody\n")
+        write(root, "escaped.md", "---\ntitle: Escaped\n---\n\\[\\[target\\]\]\n")
+        write(root, "a/python.md", "---\ntitle: Python A\n---\nBody\n")
+        write(root, "b/python.md", "---\ntitle: Python B\n---\nBody\n")
+        pages, issues, stats = wiki_health.scan_wiki(root)
+        text = messages(issues)
+        test("broken wikilink is error", "broken wikilink [[missing-page]]" in text, text)
+        test("yaml frontmatter error detected", "frontmatter YAML error" in text, text)
+        test("duplicate frontmatter detected", "duplicate adjacent frontmatter" in text, text)
+        test("escaped wikilink detected", "escaped wikilinks" in text, text)
+        test("ambiguous duplicate stem detected", "ambiguous duplicate page stem 'python'" in text, text)
+        test("orphan info generated", stats["infos"] > 0)
+        test("multiple errors counted", stats["errors"] >= 3, str(stats))
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        write(root, "demo.md", "---\ntitle: Demo\n---\nFictional demo content for Alex Dev.\n")
+        pages, issues, stats = wiki_health.scan_wiki(root)
+        test("demo marker warning", any("demo marker" in i.message for i in issues), messages(issues))
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        write(root, "changelog.md", "---\ntitle: Changelog\n---\nHistorical note about demo wiki repair.\n")
+        pages, issues, stats = wiki_health.scan_wiki(root)
+        test("changelog demo history not warning", not any("demo marker" in i.message for i in issues), messages(issues))
+
+    print(f"\n{'=' * 60}")
+    print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed")
+    print("=" * 60)
+    return FAIL == 0
+
+
+if __name__ == "__main__":
+    sys.exit(0 if main() else 1)

@@ -123,6 +123,16 @@ wiki-brain/
 3. Keep sensitive exports in `raw/` (gitignored) — synthesize into wiki pages, don't commit raw dumps
 4. Point `WIKI_BRAIN_DIR` at your vault
 
+
+## Wiki health
+
+`mcp-server/wiki_health.py` checks markdown structural integrity offline: malformed or duplicate frontmatter, broken/escaped wikilinks, ambiguous duplicate stems, demo-content residue, and orphan pages.
+
+```bash
+python mcp-server/wiki_health.py wiki
+python mcp-server/test_wiki_health.py
+```
+
 ## Tests
 
 ```bash

@@ -20,6 +20,7 @@ This file mirrors `CLAUDE.md` for tools that discover `AGENTS.md` automatically 
 
 - Keep `wiki/` free of secrets and government IDs in the public fork.
 - Run `python mcp-server/test_server.py` after wiki or engine changes.
+- Run `python mcp-server/wiki_health.py wiki` for structural wiki health (broken links, malformed frontmatter, duplicates).
 - Run `python mcp-server/test_notion_sync.py` after touching `notion_sync.py`.
 - Write tools need `GITHUB_TOKEN` + `GITHUB_REPO` — see `docs/GITHUB.md`.
 - Notion mirror needs `NOTION_TOKEN` + `NOTION_DATABASE_ID` — see `docs/NOTION.md`.
@@ -44,7 +45,7 @@ chmod +x scripts/*.sh   # first time only
 
 Or manually: `pip install -r mcp-server/requirements.txt` then `python mcp-server/test_server.py`.
 
-There is no separate linter configured; `test_server.py` is the CI-style check (44 assertions against the demo wiki).
+`test_server.py` is the main CI-style check (111 assertions against the demo wiki); `test_wiki_health.py` covers the standalone wiki health checker.
 
 ### Running the MCP server
 

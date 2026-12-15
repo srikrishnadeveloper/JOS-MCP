@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""Offline wiki health checker.
+
+Checks markdown navigation and structural integrity without requiring the MCP
+server, GitHub, or Notion. Intended for local maintenance and CI.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+WIKILINK_RE = re.compile(r"\[\[([^\]\|#]+?)(?:\#[^\]\|]+)?(?:\|[^\]]+)?\]\]")
+ESCAPED_WIKILINK_RE = re.compile(r"\\\[\\\[.+?\\\]\\\]")
+DEMO_MARKERS = ("alex dev", "fictional demo", "demo wiki")
+
+
+@dataclass
+class Issue:
+    severity: str
+    path: str
+    message: str
+
+
+@dataclass
+class PageInfo:
+    path: str
+    stem: str
+    folder_key: str
+    title: str
+    aliases: list[str]
+    links: list[str]
+    body: str
+
+
+def _split_frontmatter(text: str) -> tuple[dict[str, Any], str, str | None, bool]:
+    """Return (metadata, body, yaml_error, duplicate_frontmatter)."""
+    if not text.startswith("---"):
+        return {}, text, None, False
+
+    lines = text.splitlines()
+    closing = None
+    for i in range(1, len(lines)):
+        if lines[i].strip() == "---":
+            closing = i
+            break
+    if closing is None:
+        return {}, text, "frontmatter opening --- has no closing ---", False
+
+    raw_meta = "\n".join(lines[1:closing])
+    body = "\n".join(lines[closing + 1 :]).lstrip("\n")
+    duplicate = closing + 1 < len(lines) and lines[closing + 1].strip() == "---"
+    try:
+        meta = yaml.safe_load(raw_meta) or {}
+        if not isinstance(meta, dict):
+            return {}, body, "frontmatter YAML is not a mapping", duplicate
+        return meta, body, None, duplicate
+    except yaml.YAMLError as e:
+        return {}, body, f"frontmatter YAML error: {e.__class__.__name__}", duplicate
+
+
+def _list_strings(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [v.strip() for v in value.strip("[]").split(",") if v.strip()]
+    if isinstance(value, list):
+        return [str(v).strip() for v in value if str(v).strip()]
+    return []
+
+
+def scan_wiki(root: Path) -> tuple[list[PageInfo], list[Issue], dict[str, int]]:
+    root = root.resolve()
+    files = sorted(root.rglob("*.md"))
+    pages: list[PageInfo] = []
+    issues: list[Issue] = []
+
+    for path in files:
+        rel = path.relative_to(root).as_posix()
+        text = path.read_text(encoding="utf-8", errors="replace")
+        meta, body, yaml_error, duplicate = _split_frontmatter(text)
+        folder_key = path.with_suffix("").relative_to(root).as_posix().lower()
+        title = str(meta.get("title") or "").strip()
+        aliases = _list_strings(meta.get("aliases"))
+        links = [m.group(1).strip() for m in WIKILINK_RE.finditer(body)]
+        pages.append(
+            PageInfo(
+                path=rel,
+                stem=path.stem.lower(),
+                folder_key=folder_key,
+                title=title,
+                aliases=aliases,
+                links=links,
+                body=body,
+            )
+        )
+
+        if yaml_error:
+            issues.append(Issue("error", rel, yaml_error))
+        if duplicate:
+            issues.append(Issue("error", rel, "duplicate adjacent frontmatter block"))
+        if not title:
+            issues.append(Issue("warning", rel, "missing frontmatter title"))
+        if not body.strip():
+            issues.append(Issue("warning", rel, "empty page body"))
+        if ESCAPED_WIKILINK_RE.search(body):
+            issues.append(Issue("warning", rel, "contains escaped wikilinks (\\[[...\\]])"))
+        lowered = body.lower()
+        scan_demo_markers = path.name not in {"changelog.md", "log.md"}
+        for marker in DEMO_MARKERS if scan_demo_markers else ():
+            if marker in lowered:
+                issues.append(Issue("warning", rel, f"contains demo marker {marker!r}"))
+                break
+
+    valid_targets: set[str] = set()
+    stem_counts: dict[str, int] = {}
+    inbound: dict[str, set[str]] = {}
+    for page in pages:
+        stem_counts[page.stem] = stem_counts.get(page.stem, 0) + 1
+        valid_targets.update(
+            key for key in {page.stem, page.folder_key, page.title.lower(), *(a.lower() for a in page.aliases)} if key
+        )
+
+    for stem, count in sorted(stem_counts.items()):
+        if count > 1:
+            paths = ", ".join(p.path for p in pages if p.stem == stem)
+            issues.append(Issue("warning", paths, f"ambiguous duplicate page stem {stem!r} ({count} pages)"))
+
+    broken = 0
+    total_links = 0
+    for page in pages:
+        for target in page.links:
+            total_links += 1
+            normalized = target.strip().lower()
+            if normalized not in valid_targets:
+                broken += 1
+                issues.append(Issue("error", page.path, f"broken wikilink [[{target}]]"))
+            else:
+                inbound.setdefault(normalized, set()).add(page.path)
+
+    special = {"index.md", "changelog.md", "log.md"}
+    orphan_count = 0
+    linked_pages: set[str] = set()
+    for page in pages:
+        for target in page.links:
+            normalized = target.strip().lower()
+            candidates = [
+                p for p in pages
+                if normalized in {p.stem, p.folder_key, p.title.lower(), *(a.lower() for a in p.aliases)}
+            ]
+            for candidate in candidates:
+                if candidate.path != page.path:
+                    linked_pages.add(candidate.path)
+    for page in pages:
+        if page.path not in special and page.path not in linked_pages:
+            orphan_count += 1
+            issues.append(Issue("info", page.path, "orphan page (no inbound wikilinks)"))
+
+    stats = {
+        "pages": len(pages),
+        "links": total_links,
+        "broken_links": broken,
+        "orphans": orphan_count,
+        "errors": sum(1 for i in issues if i.severity == "error"),
+        "warnings": sum(1 for i in issues if i.severity == "warning"),
+        "infos": sum(1 for i in issues if i.severity == "info"),
+    }
+    return pages, issues, stats
+
+
+def format_text(root: Path, issues: list[Issue], stats: dict[str, int], *, include_info: bool) -> str:
+    lines = [
+        f"Wiki health: {stats['pages']} pages, {stats['links']} wikilinks, "
+        f"{stats['errors']} errors, {stats['warnings']} warnings, {stats['infos']} infos"
+    ]
+    for issue in issues:
+        if issue.severity == "info" and not include_info:
+            continue
+        lines.append(f"{issue.severity.upper():7} {issue.path}: {issue.message}")
+    if not include_info and stats["infos"]:
+        lines.append(f"({stats['infos']} informational orphan findings hidden; use --info to show)")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wiki", nargs="?", default="wiki", help="wiki directory (default: wiki)")
+    parser.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    parser.add_argument("--info", action="store_true", help="include informational orphan findings")
+    parser.add_argument(
+        "--fail-on",
+        choices=("error", "warning", "never"),
+        default="error",
+        help="minimum severity that exits nonzero (default: error)",
+    )
+    args = parser.parse_args(argv)
+
+    root = Path(args.wiki)
+    if not root.is_dir():
+        print(f"wiki directory not found: {root}", file=sys.stderr)
+        return 2
+
+    pages, issues, stats = scan_wiki(root)
+    del pages  # currently only needed internally; keep report compact
+    if args.json:
+        print(json.dumps({"stats": stats, "issues": [asdict(i) for i in issues]}, indent=2))
+    else:
+        print(format_text(root, issues, stats, include_info=args.info))
+
+    if args.fail_on == "never":
+        return 0
+    failing = {"error"} if args.fail_on == "error" else {"error", "warning"}
+    return 1 if any(i.severity in failing for i in issues) else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

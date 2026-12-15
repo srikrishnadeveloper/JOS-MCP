@@ -26,3 +26,9 @@ jobs:
 
       - name: Run smoke tests
         run: python mcp-server/test_server.py
+
+      - name: Run wiki health tests
+        run: python mcp-server/test_wiki_health.py
+
+      - name: Check demo wiki structural health
+        run: python mcp-server/wiki_health.py wiki
