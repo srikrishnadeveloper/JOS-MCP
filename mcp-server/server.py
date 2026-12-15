@@ -129,7 +129,14 @@ class WikiEngine:
         if not self.wiki_dir.exists():
             raise FileNotFoundError(f"Wiki directory not found: {self.wiki_dir}")
 
+        wiki_root = self.wiki_dir.resolve()
         for f in self.wiki_dir.rglob("*.md"):
+            try:
+                if not f.resolve().is_relative_to(wiki_root):
+                    logging.getLogger("wiki-brain").warning("Skipping symlinked wiki file outside root: %s", f)
+                    continue
+            except OSError:
+                continue
             rel = f.relative_to(self.wiki_dir)
             folder = str(rel.parent).replace("\\", "/")
             if folder == ".":
@@ -464,7 +471,7 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
             self._strip_query_token(request)
 
         if self._key is None:
-            response = await call_next(request)
+            return JSONResponse({"error": "Server auth not configured"}, status_code=503)
         elif path in _OPEN_PATHS:
             response = await call_next(request)
         else:
@@ -669,7 +676,10 @@ def read_page(name: str) -> dict[str, Any]:
     engine = _get_engine()
     page = engine.get_page(name)
     if not page:
-        suggestions = engine.search(name, limit=5)
+        suggestions = [
+            s for s in engine.search(name, limit=10)
+            if (candidate := engine.pages.get(s["page"])) is not None and not sanitize.is_private(candidate)
+        ][:5]
         if suggestions:
             hints = ", ".join(f"`{s['page']}`" for s in suggestions)
             summary = f"Page `{name}` not found. Similar: {hints}"
@@ -850,7 +860,10 @@ def list_pages(folder: str = "") -> str:
         folder: Folder name — personal, people, topics, projects, academics, etc. (or empty for all)
     """
     engine = _get_engine()
-    pages = engine.list_pages(folder)
+    pages = [
+        p for p in engine.list_pages(folder)
+        if (page := engine.pages.get(p["page"])) is not None and not sanitize.is_private(page)
+    ]
     if not pages:
         folders = engine.get_folders()
         folder_list = ", ".join(f"`{f}` ({c})" for f, c in folders.items())
@@ -1070,11 +1083,19 @@ def _validate_page_name(name: str) -> str | None:
     return None
 
 
+def _local_folder_path(folder: str) -> Path:
+    """Resolve wiki/<folder> and refuse paths that escape WIKI_DIR."""
+    root = WIKI_DIR.resolve()
+    path = (root / _normalize_folder(folder)).resolve()
+    if not path.is_relative_to(root):
+        raise ValueError(f"path escapes wiki directory: {folder}")
+    return path
+
+
 def _local_page_path(folder: str, name: str) -> Path:
     """Resolve wiki/<folder>/<name>.md and refuse paths that escape WIKI_DIR."""
-    root = WIKI_DIR.resolve()
-    path = (root / _normalize_folder(folder) / f"{name}.md").resolve()
-    if not path.is_relative_to(root):
+    path = (_local_folder_path(folder) / f"{name}.md").resolve()
+    if not path.is_relative_to(WIKI_DIR.resolve()):
         raise ValueError(f"path escapes wiki directory: {folder}/{name}.md")
     return path
 
@@ -1087,7 +1108,10 @@ def _pages_in_folder(engine: WikiEngine, folder: str) -> list[WikiPage]:
 
 def _local_folder_exists(folder: str) -> bool:
     """True if wiki/<folder>/ exists on disk with any entries."""
-    path = WIKI_DIR / _normalize_folder(folder)
+    try:
+        path = _local_folder_path(folder)
+    except ValueError:
+        return False
     return path.is_dir() and any(path.iterdir())
 
 
@@ -1139,24 +1163,52 @@ def _deindex_page_in_engine(engine: WikiEngine, page: WikiPage) -> None:
                 engine.word_index.pop(word, None)
 
 
+def _refresh_page_in_engine(engine: WikiEngine, page: WikiPage, full_content: str) -> None:
+    """Replace a page's parsed state and refresh every derived search index."""
+    _deindex_page_in_engine(engine, page)
+    fm, body = WikiEngine._parse_frontmatter(full_content)
+    aliases = fm.get("aliases", [])
+    if isinstance(aliases, str):
+        aliases = [aliases]
+    tags = fm.get("tags", [])
+    if isinstance(tags, str):
+        tags = [tags]
+
+    page.body = body
+    page.content = full_content
+    page.size = len(full_content)
+    page.frontmatter = fm
+    page.title = fm.get("title", page.title)
+    page.aliases = aliases
+    page.tags = tags
+    page.wikilinks = [m.group(1).strip() for m in _WIKILINK_RE.finditer(body)]
+    _index_page_in_engine(engine, page)
+
+
 def _ensure_local_folder(folder: str) -> Path:
     """Create wiki/<folder>/ on disk if missing."""
-    path = WIKI_DIR / _normalize_folder(folder)
+    path = _local_folder_path(folder)
     path.mkdir(parents=True, exist_ok=True)
     return path
 
 
 def _delete_local_folder(folder: str) -> None:
     """Remove wiki/<folder>/ from disk (best-effort)."""
-    path = WIKI_DIR / _normalize_folder(folder)
+    try:
+        path = _local_folder_path(folder)
+    except ValueError:
+        return
     if path.is_dir():
         shutil.rmtree(path, ignore_errors=True)
 
 
 def _rename_local_folder(old_folder: str, new_folder: str) -> None:
     """Rename wiki/<old>/ to wiki/<new>/ on disk (best-effort)."""
-    old_path = WIKI_DIR / _normalize_folder(old_folder)
-    new_path = WIKI_DIR / _normalize_folder(new_folder)
+    try:
+        old_path = _local_folder_path(old_folder)
+        new_path = _local_folder_path(new_folder)
+    except ValueError:
+        return
     if old_path.is_dir():
         new_path.parent.mkdir(parents=True, exist_ok=True)
         if new_path.exists():
@@ -1480,19 +1532,18 @@ async def update_page(name: str, content: str, reason: str = "") -> str:
             return f"Error: Page was not found on GitHub (it may have been deleted externally). Cleaned up local index."
         return f"Error: {e}"
 
-    # Re-parse frontmatter for proper in-memory state
-    fm, body = WikiEngine._parse_frontmatter(content)
-    page.body = body
-    page.content = content
-    page.size = len(content)
-    page.frontmatter = fm
-    if fm.get("title"):
-        page.title = fm["title"]
-    if fm.get("tags"):
-        page.tags = fm["tags"] if isinstance(fm["tags"], list) else [fm["tags"]]
+    # Re-read the authoritative GitHub copy: writer.update_wiki_page preserves
+    # frontmatter and may transform the submitted body before committing it.
+    try:
+        refreshed = await writer.get_file(rel_path)
+    except Exception as exc:
+        log.warning("[sync] failed to re-read updated page %s: %s", rel_path, exc)
+        refreshed = None
+    full_content = refreshed[0] if refreshed else content
+    _refresh_page_in_engine(engine, page, full_content)
 
     # Local sync
-    _write_local_copy(page.folder, page.stem, content)
+    _write_local_copy(page.folder, page.stem, full_content)
 
     commit_url = result.get("commit", {}).get("html_url", "")
     notion_note = await _maybe_notion_push(rel_path)
@@ -1529,19 +1580,18 @@ async def append_to_page(name: str, content: str, heading: str = "") -> str:
     except GitHubWriteError as e:
         return f"Error: {e}"
 
-    # Refresh in-memory body from the fresh commit
-    new_body = result.get("content", {}).get("content")  # base64, optional
-    if isinstance(new_body, str):
-        try:
-            page.body = base64.b64decode(new_body).decode("utf-8")
-            page.content = page.body
-            page.size = len(page.body)
-        except Exception:
-            pass
-
-    # Also write local copy if we decoded new content
-    if page.body:
-        _write_local_copy(page.folder, page.stem, page.content)
+    # Re-read the authoritative GitHub copy. The Contents API response does not
+    # reliably include the updated base64 file body, and frontmatter must not be
+    # mistaken for markdown body when refreshing search indexes.
+    try:
+        refreshed = await writer.get_file(rel_path)
+    except Exception as exc:
+        log.warning("[sync] failed to re-read appended page %s: %s", rel_path, exc)
+        refreshed = None
+    if refreshed:
+        full_content, _ = refreshed
+        _refresh_page_in_engine(engine, page, full_content)
+        _write_local_copy(page.folder, page.stem, full_content)
 
     commit_url = result.get("commit", {}).get("html_url", "")
     target = f"under '{heading}'" if heading else "at end"
@@ -1622,7 +1672,7 @@ def _git_pull() -> str:
     repo_root = WIKI_DIR.parent  # wiki is at <repo>/wiki
     try:
         result = subprocess.run(
-            ["git", "pull", "--ff-only", "origin", "master"],
+            ["git", "pull", "--ff-only", "origin", os.environ.get("GITHUB_BRANCH", "main").strip() or "main"],
             cwd=str(repo_root),
             capture_output=True,
             text=True,

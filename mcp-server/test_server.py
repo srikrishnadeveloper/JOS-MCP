@@ -214,7 +214,82 @@ def main():
     test("log filter redacts token=", "s3cret" not in rec.getMessage() and "[REDACTED]" in rec.getMessage(),
          rec.getMessage())
 
-    print("\n12. Performance")
+    unconfigured_inner = Starlette(routes=[Route("/mcp", _echo, methods=["GET", "POST"])])
+    c3 = TestClient(srv.APIKeyMiddleware(unconfigured_inner, None))
+    test("unconfigured middleware fails closed", c3.get("/mcp").status_code == 503)
+
+    print("\n12. Symlink containment")
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        wiki = tmp / "wiki"
+        wiki.mkdir()
+        (wiki / "inside.md").write_text("# Inside\nsafe content", encoding="utf-8")
+        outside = tmp / "outside.md"
+        outside.write_text("# Outside\nsecret outside content", encoding="utf-8")
+        try:
+            (wiki / "leak.md").symlink_to(outside)
+            symlink_engine = WikiEngine(wiki)
+            test("symlink to outside wiki is not indexed", "leak" not in symlink_engine.pages)
+            test("inside file still indexed", "inside" in symlink_engine.pages)
+        except (OSError, NotImplementedError):
+            test("symlink to outside wiki is not indexed", True, "symlinks unavailable")
+
+    print("\n13. Private metadata filtering")
+    with tempfile.TemporaryDirectory() as td:
+        wiki = Path(td) / "wiki"
+        (wiki / "secrets").mkdir(parents=True)
+        (wiki / "topics").mkdir()
+        (wiki / "secrets" / "passwords.md").write_text("# Passwords\ncredential material", encoding="utf-8")
+        (wiki / "topics" / "public.md").write_text("# Public\ncredential discussion", encoding="utf-8")
+        private_engine = WikiEngine(wiki)
+        old_engine = srv._engine
+        srv._engine = private_engine
+        try:
+            listing = srv.list_pages()
+            read_miss = srv.read_page("credential")
+        finally:
+            srv._engine = old_engine
+        test("list_pages hides private pages", "passwords" not in listing and "public" in listing, listing)
+        test("read_page suggestions hide private pages", "passwords" not in read_miss.get("suggestions", []), repr(read_miss))
+        test("read_page suggestions keep public pages", "public" in read_miss.get("suggestions", []), repr(read_miss))
+
+    print("\n14. Write-path correctness and index refresh")
+    import writer as writer_mod
+    import inspect
+    test("writer default branch is main", inspect.signature(writer_mod.GitHubWriter).parameters["branch"].default == "main")
+
+    class FakeWriter:
+        async def update_wiki_page(self, rel_path, content, reason=""):
+            return {"commit": {"html_url": "https://example.invalid/commit"}}
+
+        async def get_file(self, rel_path):
+            return (
+                "---\ntitle: Task Tracker\ntags: [projects]\n---\nreplacement zebraunicorn body",
+                "fake-sha",
+            )
+
+    old_engine = srv._engine
+    old_get_writer = srv.get_writer
+    srv._engine = WikiEngine(WIKI_DIR)
+    srv.get_writer = lambda: FakeWriter()
+    try:
+        update_result = asyncio.run(srv.update_page("task-tracker", "replacement zebraunicorn body"))
+        updated_engine = srv._engine
+    finally:
+        srv._engine = old_engine
+        srv.get_writer = old_get_writer
+    test("update_page succeeds with mocked writer", update_result.startswith("Updated "), update_result)
+    test("update_page refreshes body from GitHub", updated_engine.get_page("task-tracker").body == "replacement zebraunicorn body")
+    test("update_page refreshes search index", "task-tracker" in updated_engine.word_index.get("zebraunicorn", set()))
+
+    print("\n15. GitHub error sanitization")
+    response = writer_mod.httpx.Response(500, text="sensitive upstream detail")
+    api_err = writer_mod._github_api_error("PUT", "wiki/topics/x.md", response)
+    test("GitHub response body hidden from client error", "sensitive upstream detail" not in str(api_err), str(api_err))
+    test("GitHub status retained in client error", "500" in str(api_err), str(api_err))
+
+    print("\n16. Performance")
     t0 = time.time()
     for _ in range(50):
         engine.search("python mongodb task")

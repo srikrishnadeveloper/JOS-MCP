@@ -21,20 +21,30 @@ Layers (read top to bottom):
 from __future__ import annotations
 
 import base64
+import logging
 import os
 import re
 import httpx
 from datetime import datetime, timezone
 
 
+log = logging.getLogger("wiki-brain.writer")
+
+
 class GitHubWriteError(RuntimeError):
     """Raised when a GitHub write call fails."""
+
+
+def _github_api_error(method: str, path: str, response: httpx.Response) -> GitHubWriteError:
+    """Build a client-safe API error while keeping details in server logs."""
+    log.warning("GitHub %s %s failed: %s %s", method, path, response.status_code, response.text[:500])
+    return GitHubWriteError(f"GitHub {method} failed with status {response.status_code}")
 
 
 class GitHubWriter:
     """Async wrapper around GitHub Contents API for wiki file operations."""
 
-    def __init__(self, token: str, repo: str, branch: str = "master"):
+    def __init__(self, token: str, repo: str, branch: str = "main"):
         if not token:
             raise ValueError("GITHUB_TOKEN is required")
         self.branch = branch
@@ -64,7 +74,7 @@ class GitHubWriter:
             if r.status_code == 404:
                 return None
             if r.status_code >= 400:
-                raise GitHubWriteError(f"GET {path} -> {r.status_code}: {r.text[:200]}")
+                raise _github_api_error("GET", path, r)
             data = r.json()
             content = base64.b64decode(data["content"]).decode("utf-8")
             return content, data["sha"]
@@ -92,7 +102,7 @@ class GitHubWriter:
                 timeout=30,
             )
             if r.status_code >= 400:
-                raise GitHubWriteError(f"PUT {path} -> {r.status_code}: {r.text[:300]}")
+                raise _github_api_error("PUT", path, r)
             return r.json()
 
     async def delete_file(self, path: str, message: str, sha: str) -> dict:
@@ -106,7 +116,7 @@ class GitHubWriter:
                 timeout=20,
             )
             if r.status_code >= 400:
-                raise GitHubWriteError(f"DELETE {path} -> {r.status_code}: {r.text[:300]}")
+                raise _github_api_error("DELETE", path, r)
             return r.json()
 
     # -------------------------------------------------------------------
@@ -217,7 +227,7 @@ class GitHubWriter:
             if r.status_code == 404:
                 return []
             if r.status_code >= 400:
-                raise GitHubWriteError(f"LIST {dir_path} -> {r.status_code}: {r.text[:200]}")
+                raise _github_api_error("LIST", dir_path, r)
             data = r.json()
             return [data] if isinstance(data, dict) else data
 
@@ -505,7 +515,7 @@ def get_writer() -> GitHubWriter:
     if _writer is None:
         token = os.environ.get("GITHUB_TOKEN", "").strip()
         repo = os.environ.get("GITHUB_REPO", "")
-        branch = os.environ.get("GITHUB_BRANCH", "master")
+        branch = os.environ.get("GITHUB_BRANCH", "main")
         if not token:
             raise GitHubWriteError(
                 "GITHUB_TOKEN not set — write tools disabled. "
