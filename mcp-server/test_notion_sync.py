@@ -159,6 +159,74 @@ async def test_push_resolves_path_from_notion(tmp: Path):
         test("no duplicate create", mock_client.create_db_page.await_count == 0)
 
 
+
+def test_pull_conflict_guard():
+    print("\n7a. Pull conflict guard decisions")
+    local = "---\ntitle: Real\n---\nreal local content\n"
+    local_hash = ns._content_hash(local)
+    notion_hash = ns._content_hash("# Notion edit\n")
+    base_notion = ns._content_hash("# Old Notion\n")
+
+    clean_entry = {"github_hash": local_hash, "notion_hash": base_notion}
+    test("clean baseline allows pull", ns.NotionSync._pull_conflict_reason(
+        existing_full=local, notion_hash=notion_hash, entry=clean_entry,
+    ) is None)
+    test("unmapped existing page blocked", "no sync baseline" in ns.NotionSync._pull_conflict_reason(
+        existing_full=local, notion_hash=notion_hash, entry={},
+    ))
+    modified_entry = {"github_hash": ns._content_hash("older local"), "notion_hash": base_notion}
+    test("local modification blocked", "local wiki changed" in ns.NotionSync._pull_conflict_reason(
+        existing_full=local, notion_hash=base_notion, entry=modified_entry,
+    ))
+    test("two-sided conflict blocked", "both local wiki and Notion changed" in ns.NotionSync._pull_conflict_reason(
+        existing_full=local, notion_hash=notion_hash, entry=modified_entry,
+    ))
+    test("locally deleted page blocked", "possibly deleted" in ns.NotionSync._pull_conflict_reason(
+        existing_full=None, notion_hash=notion_hash, entry=clean_entry,
+    ))
+    test("explicit overwrite allowed", ns.NotionSync._pull_conflict_reason(
+        existing_full=local, notion_hash=notion_hash, entry={}, overwrite=True,
+    ) is None)
+
+
+async def test_pull_does_not_overwrite_unmapped_existing_page(tmp: Path):
+    print("\n7b. Pull refuses unmapped existing wiki overwrite")
+    base = tmp / "pull_conflict_case"
+    wiki = base / "wiki" / "topics"
+    wiki.mkdir(parents=True)
+    rel = "wiki/topics/existing.md"
+    original = "---\ntitle: Real Personal Page\n---\nreal personal content\n"
+    (wiki / "existing.md").write_text(original, encoding="utf-8")
+    state = ns.SyncState(base / "state.json")
+    state.set_database_id("db-1")
+
+    mock_client = MagicMock()
+    mock_client._prop_text = ns.NotionClient._prop_text
+    mock_client._prop_tags = ns.NotionClient._prop_tags
+    mock_client.query_database = AsyncMock(return_value=[{
+        "id": "n-page",
+        "properties": {
+            "Name": {"type": "title", "title": [{"plain_text": "Demo Page"}]},
+            "Path": {"type": "rich_text", "rich_text": [{"plain_text": rel}]},
+            "Tags": {"type": "multi_select", "multi_select": []},
+        },
+    }])
+    mock_client.get_markdown = AsyncMock(return_value="# fictional demo content\n")
+
+    mock_writer = MagicMock()
+    mock_writer.update_wiki_page = AsyncMock(return_value={})
+    mock_writer.put_file = AsyncMock(return_value={})
+
+    with patch.object(ns, "_REPO_ROOT", base), patch.object(ns, "_WIKI_DIR", base / "wiki"):
+        with patch("writer.get_writer", return_value=mock_writer):
+            sync = ns.NotionSync(client=mock_client, state=state)
+            results = await sync.pull_all()
+
+    test("conflict reported", any(r.startswith("CONFLICT") and "no sync baseline" in r for r in results), str(results))
+    test("writer update not called", mock_writer.update_wiki_page.await_count == 0)
+    test("writer create not called", mock_writer.put_file.await_count == 0)
+    test("local content unchanged", (wiki / "existing.md").read_text(encoding="utf-8") == original)
+
 async def test_pull_uses_put_file_for_new(tmp: Path):
     print("\n8. Pull creates via put_file with full content")
     base = tmp / "pull_case"
@@ -330,6 +398,8 @@ def main() -> bool:
         test_sync_state(tmp)
         asyncio.run(test_push_skips_unchanged(tmp))
         asyncio.run(test_push_resolves_path_from_notion(tmp))
+        test_pull_conflict_guard()
+        asyncio.run(test_pull_does_not_overwrite_unmapped_existing_page(tmp))
         asyncio.run(test_pull_uses_put_file_for_new(tmp))
         asyncio.run(test_pull_rejects_unsafe_paths(tmp))
         asyncio.run(test_push_rejects_outside_wiki(tmp))

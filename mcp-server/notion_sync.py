@@ -529,6 +529,43 @@ class NotionSync:
         lines.append("---\n")
         return "\n".join(lines) + body.rstrip() + "\n"
 
+    @staticmethod
+    def _pull_conflict_reason(
+        *,
+        existing_full: str | None,
+        notion_hash: str,
+        entry: dict,
+        overwrite: bool = False,
+    ) -> str | None:
+        """Conservative three-way guard for Notion pulls.
+
+        Without a recorded baseline, overwriting an existing wiki path can destroy
+        unrelated local content (the failure mode where demo pages overwrote a
+        personal wiki). Pull only when the local file still matches the last
+        synced GitHub hash, or when overwrite was explicitly requested.
+        """
+        if overwrite:
+            return None
+
+        existing_hash = _content_hash(existing_full) if existing_full is not None else None
+        base_github = entry.get("github_hash", "")
+        base_notion = entry.get("notion_hash", "")
+
+        if existing_full is None:
+            if entry:
+                return "local file is missing but sync state exists; refusing to recreate a possibly deleted page"
+            return None
+
+        if not entry or not base_github:
+            return "existing local page has no sync baseline; refusing to overwrite it"
+
+        if existing_hash == base_github:
+            return None
+
+        if base_notion and notion_hash != base_notion:
+            return "both local wiki and Notion changed since the last sync"
+        return "local wiki changed since the last sync"
+
     async def pull_all(self) -> list[str]:
         db_id = self.state.database_id
         if not db_id:
@@ -537,6 +574,7 @@ class NotionSync:
         from writer import get_writer, GitHubWriteError  # noqa: F811
 
         writer = get_writer()
+        overwrite = os.environ.get("NOTION_PULL_OVERWRITE", "").lower() in {"1", "true", "yes"}
         results: list[str] = []
         pages = await self.client.query_database(db_id)
 
@@ -567,6 +605,17 @@ class NotionSync:
                     and entry.get("github_hash") == gh_hash
                 ):
                     results.append(f"skip {rel} (unchanged)")
+                    continue
+
+                conflict = self._pull_conflict_reason(
+                    existing_full=existing,
+                    notion_hash=notion_hash,
+                    entry=entry,
+                    overwrite=overwrite,
+                )
+                if conflict:
+                    results.append(f"CONFLICT {rel}: {conflict}")
+                    log.warning("Skipping Notion pull for %s: %s", rel, conflict)
                     continue
 
                 stem = Path(rel).stem
