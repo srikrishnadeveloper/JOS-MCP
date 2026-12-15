@@ -24,8 +24,14 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r mcp-server/requirements.txt
 
+      - name: Compile Python files
+        run: python -m py_compile mcp-server/*.py
+
       - name: Run smoke tests
         run: python mcp-server/test_server.py
+
+      - name: Run Notion sync tests
+        run: python mcp-server/test_notion_sync.py
 
       - name: Run wiki health tests
         run: python mcp-server/test_wiki_health.py
