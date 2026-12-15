@@ -252,9 +252,24 @@ def main():
             srv._engine = old_engine
         test("list_pages hides private pages", "passwords" not in listing and "public" in listing, listing)
         test("read_page suggestions hide private pages", "passwords" not in read_miss.get("suggestions", []), repr(read_miss))
-        test("read_page suggestions keep public pages", "public" in read_miss.get("suggestions", []), repr(read_miss))
+        test("read_page suggestions keep public pages", "topics/public" in read_miss.get("suggestions", []), repr(read_miss))
 
-    print("\n14. Write-path correctness and index refresh")
+    print("\n14. Duplicate stems across folders")
+    with tempfile.TemporaryDirectory() as td:
+        wiki = Path(td) / "wiki"
+        (wiki / "alpha").mkdir(parents=True)
+        (wiki / "beta").mkdir()
+        (wiki / "alpha" / "duplicate.md").write_text("# Alpha Duplicate\ncollisiontoken alpha", encoding="utf-8")
+        (wiki / "beta" / "duplicate.md").write_text("# Beta Duplicate\ncollisiontoken beta", encoding="utf-8")
+        collision_engine = WikiEngine(wiki)
+        test("duplicate stem pages are both indexed", len(collision_engine.pages) == 2, repr(list(collision_engine.pages)))
+        test("bare duplicate stem is ambiguous", collision_engine.get_page("duplicate") is None)
+        test("folder-qualified duplicate resolves", collision_engine.get_page("alpha/duplicate").folder == "alpha")
+        collision_results = collision_engine.search("collisiontoken")
+        collision_ids = {r["page"] for r in collision_results}
+        test("search returns both duplicate stems distinctly", collision_ids == {"alpha/duplicate", "beta/duplicate"}, repr(collision_ids))
+
+    print("\n15. Write-path correctness and index refresh")
     import writer as writer_mod
     import inspect
     test("writer default branch is main", inspect.signature(writer_mod.GitHubWriter).parameters["branch"].default == "main")
@@ -271,17 +286,20 @@ def main():
 
     old_engine = srv._engine
     old_get_writer = srv.get_writer
+    old_write_local_copy = srv._write_local_copy
     srv._engine = WikiEngine(WIKI_DIR)
     srv.get_writer = lambda: FakeWriter()
+    srv._write_local_copy = lambda folder, stem, content: None
     try:
         update_result = asyncio.run(srv.update_page("task-tracker", "replacement zebraunicorn body"))
         updated_engine = srv._engine
     finally:
         srv._engine = old_engine
         srv.get_writer = old_get_writer
+        srv._write_local_copy = old_write_local_copy
     test("update_page succeeds with mocked writer", update_result.startswith("Updated "), update_result)
     test("update_page refreshes body from GitHub", updated_engine.get_page("task-tracker").body == "replacement zebraunicorn body")
-    test("update_page refreshes search index", "task-tracker" in updated_engine.word_index.get("zebraunicorn", set()))
+    test("update_page refreshes search index", "projects/task-tracker" in updated_engine.word_index.get("zebraunicorn", set()))
 
     print("\n15. GitHub error sanitization")
     response = writer_mod.httpx.Response(500, text="sensitive upstream detail")

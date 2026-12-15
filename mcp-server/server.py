@@ -97,11 +97,20 @@ class WikiEngine:
 
     def __init__(self, wiki_dir: Path):
         self.wiki_dir = wiki_dir
-        self.pages: dict[str, WikiPage] = {}                  # stem -> page
-        self.name_map: dict[str, str] = {}                     # lowercase name/alias -> stem
-        self.word_index: dict[str, set] = defaultdict(set)     # inverted index: word -> stems
+        self.pages: dict[str, WikiPage] = {}                   # unique page key (folder/stem) -> page
+        self.name_map: dict[str, str] = {}                     # lowercase name/alias -> unique page key
+        self.word_index: dict[str, set] = defaultdict(set)     # inverted index: word -> unique page keys
         self.stem_words: dict[str, set] = {}                   # per-page title/tag tokens (search boost)
         self._load()
+
+    @staticmethod
+    def key_for(folder: str, stem: str) -> str:
+        """Unique internal key for a page; bare stems remain valid only when unambiguous."""
+        return stem if folder == "root" else f"{folder}/{stem}"
+
+    def stem_keys(self, stem: str) -> list[str]:
+        """Internal keys whose filename stem matches exactly."""
+        return [key for key, page in self.pages.items() if page.stem == stem]
 
     # --- Loading & Indexing ---
 
@@ -162,16 +171,17 @@ class WikiEngine:
                 frontmatter=fm,
                 wikilinks=wikilinks,
             )
-            self.pages[f.stem] = page
+            page_key = self.key_for(folder, f.stem)
+            self.pages[page_key] = page
 
             # Build name lookup (stem, title, aliases — all lowercase)
             for name in [f.stem, title] + aliases:
                 key = name.lower().strip()
                 if key:
-                    self.name_map[key] = f.stem
+                    self.name_map[key] = page_key
                     # Also map hyphenated/spaced variants
-                    self.name_map[key.replace(" ", "-")] = f.stem
-                    self.name_map[key.replace("-", " ")] = f.stem
+                    self.name_map[key.replace(" ", "-")] = page_key
+                    self.name_map[key.replace("-", " ")] = page_key
 
             # Build word-level inverted index
             words = set(re.findall(r"\b[a-z0-9]{2,}\b", body.lower()))
@@ -182,10 +192,10 @@ class WikiEngine:
                 tag_words.update(re.findall(r"\b[a-z0-9]{2,}\b", t.lower()))
 
             important_words = title_words | stem_name_words | tag_words
-            self.stem_words[f.stem] = important_words
+            self.stem_words[page_key] = important_words
 
             for w in words | important_words:
-                self.word_index[w].add(f.stem)
+                self.word_index[w].add(page_key)
 
     def _prune_deleted_pages(self) -> None:
         """Drop pages whose files were removed on disk (e.g. external git pull)."""
@@ -193,15 +203,17 @@ class WikiEngine:
         if to_prune:
             for p in to_prune:
                 log.info("Pruning deleted page from index: %s (path: %s)", p.stem, p.path)
-                self.pages.pop(p.stem, None)
+                page_key = self.key_for(p.folder, p.stem)
+                self.pages.pop(page_key, None)
+                self.stem_words.pop(page_key, None)
                 # Clean up name_map
-                keys_to_del = [k for k, v in self.name_map.items() if v == p.stem]
+                keys_to_del = [k for k, v in self.name_map.items() if v == page_key]
                 for k in keys_to_del:
                     self.name_map.pop(k, None)
                 # Clean up word_index
                 for word, stems in list(self.word_index.items()):
-                    if p.stem in stems:
-                        stems.discard(p.stem)
+                    if page_key in stems:
+                        stems.discard(page_key)
                         if not stems:
                             self.word_index.pop(word, None)
 
@@ -294,16 +306,24 @@ class WikiEngine:
         if not name_lower:
             return None
 
-        # 1. Exact stem match
+        # 1. Exact unique page key (folder/stem or root stem)
         if name_lower in self.pages:
             return self.pages[name_lower]
 
-        # 2. Name map (title, alias, variant)
+        # 2. Bare filename stem. It resolves only when exactly one page uses it;
+        # duplicate stems across folders must be addressed as folder/stem.
+        stem_matches = self.stem_keys(name_lower)
+        if len(stem_matches) == 1:
+            return self.pages[stem_matches[0]]
+        if len(stem_matches) > 1:
+            return None
+
+        # 3. Name map (title, alias, variant)
         stem = self.name_map.get(name_lower)
         if stem and stem in self.pages:
             return self.pages[stem]
 
-        # 3. Hyphen / space / underscore variants
+        # 4. Hyphen / space / underscore variants
         for variant in [
             name_lower.replace(" ", "-"),
             name_lower.replace("-", " "),
@@ -314,17 +334,17 @@ class WikiEngine:
             if stem and stem in self.pages:
                 return self.pages[stem]
 
-        # 4. Folder/name combo (e.g. "personal/diary-2026-04-17")
+        # 5. Legacy folder/name fallback (e.g. "personal/diary-2026-04-17")
         if "/" in name_lower:
             _, _, last = name_lower.rpartition("/")
             return self.get_page(last)
 
-        # 5. Substring match on stems (e.g. "diary" matches "diary-2026-04-17")
-        matches = [s for s in self.pages if name_lower in s]
+        # 6. Substring match on stems (e.g. "diary" matches "diary-2026-04-17")
+        matches = [key for key, page in self.pages.items() if name_lower in page.stem]
         if len(matches) == 1:
             return self.pages[matches[0]]
 
-        # 6. Substring match on titles
+        # 7. Substring match on titles
         title_matches = [
             p for p in self.pages.values()
             if name_lower in p.title.lower()
@@ -332,12 +352,12 @@ class WikiEngine:
         if len(title_matches) == 1:
             return title_matches[0]
 
-        # 7. Best fuzzy: stem contains all query words
+        # 8. Best fuzzy: stem contains all query words
         query_words = set(name_lower.replace("-", " ").split())
         if query_words:
             candidates = []
             for stem_key, page in self.pages.items():
-                combined = (stem_key + " " + page.title).lower()
+                combined = (page.stem + " " + page.title).lower()
                 if all(w in combined for w in query_words):
                     candidates.append(page)
             if len(candidates) == 1:
@@ -352,11 +372,12 @@ class WikiEngine:
     def list_pages(self, folder: str = "") -> list[dict]:
         self._prune_deleted_pages()
         pages = []
-        for page in sorted(self.pages.values(), key=lambda p: (p.folder, p.stem)):
+        for key, page in sorted(self.pages.items(), key=lambda item: (item[1].folder, item[1].stem)):
             if folder and page.folder.lower() != folder.lower().strip():
                 continue
             pages.append({
-                "page": page.stem,
+                "page": key,
+                "stem": page.stem,
                 "title": page.title,
                 "folder": page.folder,
                 "tags": page.tags[:4],
@@ -1117,48 +1138,48 @@ def _local_folder_exists(folder: str) -> bool:
 
 def _index_page_in_engine(engine: WikiEngine, page: WikiPage) -> None:
     """Add or replace a page in name_map + inverted word index (mirrors _load logic)."""
-    stem = page.stem
-    engine.pages[stem] = page
+    page_key = WikiEngine.key_for(page.folder, page.stem)
+    engine.pages[page_key] = page
 
-    for name in [stem, page.title] + list(page.aliases or []):
+    for name in [page.stem, page.title] + list(page.aliases or []):
         key = name.lower().strip()
         if not key:
             continue
-        engine.name_map[key] = stem
-        engine.name_map[key.replace(" ", "-")] = stem
-        engine.name_map[key.replace("-", " ")] = stem
+        engine.name_map[key] = page_key
+        engine.name_map[key.replace(" ", "-")] = page_key
+        engine.name_map[key.replace("-", " ")] = page_key
 
     words = set(re.findall(r"\b[a-z0-9]{2,}\b", page.body.lower()))
     title_words = set(re.findall(r"\b[a-z0-9]{2,}\b", page.title.lower()))
-    stem_words = set(re.findall(r"\b[a-z0-9]{2,}\b", stem.replace("-", " ").lower()))
+    stem_words = set(re.findall(r"\b[a-z0-9]{2,}\b", page.stem.replace("-", " ").lower()))
     tag_words: set[str] = set()
     for tag in page.tags or []:
         tag_words.update(re.findall(r"\b[a-z0-9]{2,}\b", str(tag).lower()))
 
     important = title_words | stem_words | tag_words
-    engine.stem_words[stem] = important
+    engine.stem_words[page_key] = important
     for word in words | important:
-        engine.word_index[word].add(stem)
+        engine.word_index[word].add(page_key)
 
 
 def _deindex_page_in_engine(engine: WikiEngine, page: WikiPage) -> None:
     """Remove a page from the in-memory index (pages, aliases, search tokens)."""
-    stem = page.stem
-    engine.pages.pop(stem, None)
+    page_key = WikiEngine.key_for(page.folder, page.stem)
+    engine.pages.pop(page_key, None)
 
-    names = {stem, page.title, *list(page.aliases or [])}
-    keys_to_drop = [k for k, v in engine.name_map.items() if v == stem]
+    names = {page.stem, page.title, *list(page.aliases or [])}
+    keys_to_drop = [k for k, v in engine.name_map.items() if v == page_key]
     for key in keys_to_drop:
         engine.name_map.pop(key, None)
     for name in names:
         key = name.lower().strip()
-        if engine.name_map.get(key) == stem:
+        if engine.name_map.get(key) == page_key:
             engine.name_map.pop(key, None)
 
     body_words = set(re.findall(r"\b[a-z0-9]{2,}\b", page.body.lower()))
-    for word in body_words | engine.stem_words.pop(stem, set()):
-        if stem in engine.word_index.get(word, set()):
-            engine.word_index[word].discard(stem)
+    for word in body_words | engine.stem_words.pop(page_key, set()):
+        if page_key in engine.word_index.get(word, set()):
+            engine.word_index[word].discard(page_key)
             if not engine.word_index[word]:
                 engine.word_index.pop(word, None)
 
@@ -1526,8 +1547,7 @@ async def update_page(name: str, content: str, reason: str = "") -> str:
     except GitHubWriteError as e:
         if "not found" in str(e).lower():
             # Already deleted on GitHub, prune locally
-            engine.pages.pop(page.stem, None)
-            engine.name_map.pop(page.stem.lower(), None)
+            _deindex_page_in_engine(engine, page)
             _delete_local_copy(page.folder, page.stem)
             return f"Error: Page was not found on GitHub (it may have been deleted externally). Cleaned up local index."
         return f"Error: {e}"

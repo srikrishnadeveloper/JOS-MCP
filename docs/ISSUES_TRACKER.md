@@ -3,9 +3,27 @@
 **Audit date:** 2026-06-08  
 **Re-audit (pass 2):** 2026-06-08 — full tree rescan (39 files; widgets/images confirmed removed)  
 **Scope:** Every file under `opensource/` — security, bugs, docs drift, dead code, ops gaps  
-**Test baseline:** `python mcp-server/test_server.py` → **39/39 passed** (engine/search only; no write/auth/sanitize tests)
+**Test baseline:** `python mcp-server/test_server.py` → **85/85 passed**; `python mcp-server/test_notion_sync.py` → **48/48 passed**
 
 Use this file to track fixes before a public release. Severity: **CRITICAL** → **INFO**.
+
+## 2026-12-15 remediation pass
+
+Fixed and covered by regression tests:
+
+- **SEC-001/SEC-002:** local and GitHub write paths are validated and contained to the wiki tree.
+- **SEC-003:** HTTP transports fail closed without `MCP_API_KEY`; explicit unauthenticated mode binds localhost only. Middleware also fails closed if constructed without a key.
+- **SEC-004:** query-token auth is off by default, stripped before logging when explicitly enabled, and redacted from logs.
+- **SEC-007/SEC-009:** private page metadata is filtered from `list_pages` and `read_page` suggestions.
+- **SEC-010:** symlinked markdown files resolving outside the wiki root are skipped during indexing.
+- **SEC-011:** GitHub API response bodies stay in server logs; client errors contain only method/status.
+- **BUG-001/IDX-001:** update/append now re-read authoritative GitHub content, reparse frontmatter, update local state, and refresh search indexes.
+- **BUG-002/BUG-003:** git pull and GitHub writer defaults consistently use `main` unless `GITHUB_BRANCH` is set.
+- **BUG-004:** duplicate stems across folders are indexed under unique `folder/stem` keys; ambiguous bare stems no longer resolve to an arbitrary page.
+- **OPS-001:** Docker image runs as a non-root `wikibrain` user.
+- **OPS-002:** CI now runs on pushes to `main` as well as pull requests.
+
+Remaining high-priority work is tracked below, especially SEC-005 write authorization policy, non-atomic rename behavior, rate limiting, dependency pinning, and broader write-path integration tests.
 
 ---
 
