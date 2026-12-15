@@ -26,6 +26,8 @@ import logging
 import os
 import re
 import httpx
+import json
+import yaml
 from datetime import datetime, timezone
 
 
@@ -53,6 +55,27 @@ def _enforce_page_size(content: str) -> None:
     if size > limit:
         raise GitHubWriteError(f"Page content is too large ({size} bytes; limit {limit} bytes)")
 
+
+
+_FRONTMATTER_RE = re.compile(r"\A---\r?\n([\s\S]*?)\r?\n---\r?\n?")
+
+
+def validate_wiki_markup(content: str) -> None:
+    """Fail closed on structurally corrupt wiki markdown before publishing it."""
+    if not content.startswith("---"):
+        return
+    match = _FRONTMATTER_RE.match(content)
+    if not match:
+        raise GitHubWriteError("Malformed frontmatter: missing closing --- marker")
+    try:
+        metadata = yaml.safe_load(match.group(1))
+    except yaml.YAMLError as exc:
+        raise GitHubWriteError(f"Malformed YAML frontmatter: {exc}") from exc
+    if metadata is not None and not isinstance(metadata, dict):
+        raise GitHubWriteError("Malformed frontmatter: metadata must be a YAML mapping")
+    body = content[match.end():]
+    if body.lstrip().startswith("---\n") or body.lstrip().startswith("---\r\n"):
+        raise GitHubWriteError("Malformed page: nested duplicate frontmatter block")
 
 def _body_without_frontmatter(text: str) -> str:
     """Return markdown after the first frontmatter block, or the original text when absent."""
@@ -181,6 +204,7 @@ class GitHubWriter:
 
         # Build content with optional frontmatter
         full = _build_page(content, title, tags)
+        validate_wiki_markup(full)
         _enforce_page_size(full)
 
         return await self.put_file(path, full, f"chatgpt: create {folder}/{name}")
@@ -206,6 +230,7 @@ class GitHubWriter:
             parts = updated_fm.split("---", 2)
             if len(parts) >= 3:
                 new_content = "---" + parts[1] + "---\n" + new_body.lstrip()
+        validate_wiki_markup(new_content)
         _enforce_page_size(new_content)
         msg = f"chatgpt: update {rel_path}"
         if reason:
@@ -233,6 +258,7 @@ class GitHubWriter:
         # not the YAML metadata block itself.
         if new_content.startswith("---"):
             new_content = _update_meta_on_write(new_content, _body_without_frontmatter(new_content))
+        validate_wiki_markup(new_content)
         _enforce_page_size(new_content)
         msg = f"chatgpt: append to {rel_path}"
         if heading:
@@ -388,6 +414,11 @@ _HEADING_RE     = re.compile(r"^#{1,6}\s+(.+)", re.MULTILINE)
 _CODE_FENCE_RE  = re.compile(r"```[\s\S]*?```")
 
 
+def _yaml_quote(value: object) -> str:
+    """Encode a scalar as a YAML-compatible double-quoted string."""
+    return json.dumps(str(value), ensure_ascii=False)
+
+
 def extract_page_meta(content: str) -> dict:
     """Scan markdown body for stats stored in YAML frontmatter on write.
 
@@ -452,6 +483,7 @@ def _build_page(
     """
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
+    content = _body_without_frontmatter(content)
     meta = extract_page_meta(content)
 
     # Merge explicit tags + hashtag tags, deduplicate, max 12
@@ -464,10 +496,9 @@ def _build_page(
     # Always write frontmatter
     fm_lines = ["---"]
     if title:
-        safe_title = title.replace('"', '\\"')
-        fm_lines.append(f'title: "{safe_title}"')
+        fm_lines.append(f'title: {_yaml_quote(title)}')
     if merged_tags:
-        tag_list = ", ".join(f'"{t}"' for t in merged_tags)
+        tag_list = ", ".join(_yaml_quote(t) for t in merged_tags)
         fm_lines.append(f"tags: [{tag_list}]")
 
     fm_lines.append(f"created_at: {now_iso}")
@@ -478,11 +509,10 @@ def _build_page(
         fm_lines.append(f"char_count: {meta['char_count']}")
         fm_lines.append(f"heading_count: {meta['heading_count']}")
         if meta["wikilinks"]:
-            wl_list = ", ".join(f'"{w}"' for w in meta["wikilinks"][:20])
+            wl_list = ", ".join(_yaml_quote(w) for w in meta["wikilinks"][:20])
             fm_lines.append(f"wikilinks: [{wl_list}]")
         if meta["summary"]:
-            safe_summary = meta["summary"].replace('"', '\\"')
-            fm_lines.append(f'summary: "{safe_summary}"')
+            fm_lines.append(f'summary: {_yaml_quote(meta["summary"])}')
 
     fm_lines.append("---\n")
     return "\n".join(fm_lines) + content.rstrip() + "\n"
@@ -511,7 +541,7 @@ def _update_meta_on_write(current_fm_text: str, new_body: str) -> str:
     text = _set_fm_field(text, "char_count",  str(meta["char_count"]))
     text = _set_fm_field(text, "heading_count", str(meta["heading_count"]))
     if meta["wikilinks"]:
-        wl_list = "[" + ", ".join(f'"{w}"' for w in meta["wikilinks"][:20]) + "]"
+        wl_list = "[" + ", ".join(_yaml_quote(w) for w in meta["wikilinks"][:20]) + "]"
         text = _set_fm_field(text, "wikilinks", wl_list)
     return text
 

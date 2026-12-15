@@ -446,6 +446,39 @@ Body text
         else:
             os.environ["WIKI_MAX_PAGE_BYTES"] = old_limit
 
+    valid_markup = "---\ntitle: Test\n---\nBody\n"
+    try:
+        writer_mod.validate_wiki_markup(valid_markup)
+        valid_markup_ok = True
+    except writer_mod.GitHubWriteError:
+        valid_markup_ok = False
+    test("wiki markup validator accepts valid frontmatter", valid_markup_ok)
+
+    rejected = True
+    for bad_markup in [
+        "---\ntitle: [unclosed\n---\nBody\n",
+        "---\n- not-a-mapping\n---\nBody\n",
+        "---\ntitle: Outer\n---\n---\ntitle: Nested\n---\nBody\n",
+    ]:
+        try:
+            writer_mod.validate_wiki_markup(bad_markup)
+            rejected = False
+        except writer_mod.GitHubWriteError:
+            pass
+    test("wiki markup validator rejects malformed or nested frontmatter", rejected)
+
+    built = writer_mod._build_page("---\ntitle: Caller Supplied\n---\n# Actual body\n", "Title", [])
+    test("page builder strips caller-supplied duplicate frontmatter", built.count("---") == 2 and "Caller Supplied" not in built)
+
+
+    hostile = writer_mod._build_page("# Body\n", 'Bad\n"title"', ['tag\n"x'])
+    try:
+        writer_mod.validate_wiki_markup(hostile)
+        hostile_valid = True
+    except writer_mod.GitHubWriteError:
+        hostile_valid = False
+    test("generated frontmatter escapes newlines and quotes", hostile_valid and 'Bad\n"title"' not in hostile.split('---', 2)[1], hostile)
+
     print("\n20. Performance")
     t0 = time.time()
     for _ in range(50):
