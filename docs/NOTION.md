@@ -43,6 +43,7 @@ After `create_page` / `update_page`, Wiki Brain auto-pushes that file to Notion 
 | `NOTION_DATABASE_ID` | Yes (from `setup`) |
 | `NOTION_PARENT_PAGE_ID` | For first `setup` only |
 | `GITHUB_TOKEN` | For pull (Notion → GitHub) |
+| `NOTION_PULL_OVERWRITE` | No; emergency override only |
 
 ## Organization in Notion
 
@@ -60,7 +61,7 @@ Group or filter by **Folder** in Notion for the same structure as your repo.
 - Notion-only blocks (buttons, synced blocks) are not round-tripped.
 - `[[wikilinks]]` are kept as text in Notion; links are not auto-resolved on first sync.
 - Notion may convert markdown tables to HTML on round-trip — prefer simple markdown in Notion edits.
-- Conflicts: last pull/push wins; use `sync` after editing in one place.
+- Conflicts: pulls are conservative. An existing page with no sync baseline, a locally modified page, a two-sided conflict, or a possibly deleted page is skipped as `CONFLICT` rather than overwritten. Set `NOTION_PULL_OVERWRITE=1` only when you intentionally want Notion to win.
 - Deletes: `delete_page` archives the matching Notion row (does not hard-delete).
 
 ## How auto-sync works
@@ -78,7 +79,7 @@ State (which wiki file maps to which Notion page) is stored in
 ## Tests
 
 ```bash
-python mcp-server/test_notion_sync.py   # 27 offline unit tests (mocked client)
+python mcp-server/test_notion_sync.py   # 58 offline unit tests (mocked client)
 python mcp-server/test_notion_e2e.py    # 21 end-to-end tests vs a mock Notion API
 python mcp-server/notion_sync.py status # live config check
 ```
