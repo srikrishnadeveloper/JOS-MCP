@@ -548,7 +548,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         self._hits: dict[str, tuple[int, float]] = {}
 
     async def dispatch(self, request: Request, call_next):
-        if self.limit <= 0 or request.method != "POST" or not request.url.path.startswith("/mcp"):
+        if self.limit <= 0 or request.method != "POST" or not request.url.path.startswith(("/mcp", "/messages")):
             return await call_next(request)
 
         client = request.client.host if request.client else "unknown"

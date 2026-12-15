@@ -218,7 +218,7 @@ def main():
     c3 = TestClient(srv.APIKeyMiddleware(unconfigured_inner, None))
     test("unconfigured middleware fails closed", c3.get("/mcp").status_code == 503)
 
-    limited_inner = Starlette(routes=[Route("/mcp", _echo, methods=["GET", "POST"])])
+    limited_inner = Starlette(routes=[Route("/mcp", _echo, methods=["GET", "POST"]), Route("/messages", _echo, methods=["POST"])])
     limited = TestClient(srv.RateLimitMiddleware(limited_inner, 2))
     test("rate limit allows requests under limit", limited.post("/mcp").status_code == 200)
     test("rate limit allows request at limit", limited.post("/mcp").status_code == 200)
@@ -226,6 +226,8 @@ def main():
     test("rate limit rejects over limit", limited_response.status_code == 429, str(limited_response.status_code))
     test("rate limit has retry header", "Retry-After" in limited_response.headers)
     test("rate limit does not affect GET stream setup", limited.get("/mcp").status_code == 200)
+    sse_limited = TestClient(srv.RateLimitMiddleware(limited_inner, 1))
+    test("rate limit covers SSE message posts", [sse_limited.post("/messages").status_code for _ in range(2)] == [200, 429])
 
     print("\n12. Symlink containment")
     import tempfile
