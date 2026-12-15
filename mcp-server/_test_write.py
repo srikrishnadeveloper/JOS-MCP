@@ -19,11 +19,7 @@ def _parse_sse(text):
 
 
 def main() -> None:
-    try:
-        import requests
-    except ImportError:
-        print("pip install requests")
-        sys.exit(1)
+    import httpx
 
     base = os.environ.get("MCP_TEST_URL", "").rstrip("/")
     token = os.environ.get("MCP_API_KEY", "")
@@ -43,10 +39,10 @@ def main() -> None:
         body = {"jsonrpc": "2.0", "id": rid, "method": method}
         if params:
             body["params"] = params
-        r = requests.post(f"{base}/mcp", headers=h, json=body, timeout=60)
+        r = httpx.post(f"{base}/mcp", headers=h, json=body, timeout=60)
         return _parse_sse(r.text)
 
-    r = requests.post(
+    r = httpx.post(
         f"{base}/mcp",
         headers=headers,
         json={
@@ -63,7 +59,7 @@ def main() -> None:
     print(f"[init] session={session}")
     assert session, "No session id returned"
 
-    requests.post(
+    httpx.post(
         f"{base}/mcp",
         headers={**headers, "mcp-session-id": session},
         json={"jsonrpc": "2.0", "method": "notifications/initialized"},

@@ -14,6 +14,7 @@ WHAT IT TESTS (no GitHub, no network):
 Run from repo root:  python mcp-server/test_server.py
 """
 
+import os
 import sys
 import time
 from pathlib import Path
@@ -230,6 +231,9 @@ def main():
     test("rate limit does not affect GET stream setup", limited.get("/mcp").status_code == 200)
     sse_limited = TestClient(srv.RateLimitMiddleware(limited_inner, 1))
     test("rate limit covers SSE message posts", [sse_limited.post("/messages").status_code for _ in range(2)] == [200, 429])
+    body_limited = TestClient(srv.BodyLimitMiddleware(limited_inner, 10))
+    test("body limit accepts request at declared size", body_limited.post("/mcp", content="x" * 10).status_code == 200)
+    test("body limit rejects oversize request", body_limited.post("/mcp", content="x" * 11).status_code == 413)
 
     print("\n12. Symlink containment")
     import tempfile
@@ -385,7 +389,35 @@ def main():
     test("GitHub response body hidden from client error", "sensitive upstream detail" not in str(api_err), str(api_err))
     test("GitHub status retained in client error", "500" in str(api_err), str(api_err))
 
-    print("\n16. Performance")
+    print("\n19. Writer size and metadata guards")
+    fm_text = "---\ntitle: Example\ncreated_at: 2026-01-01T00:00:00Z\n---\nold body\n"
+    body = "alpha beta\n\n## Heading\nomega"
+    updated_fm = writer_mod._update_meta_on_write(fm_text, body)
+    test("frontmatter body extraction", writer_mod._body_without_frontmatter(fm_text) == "old body\n")
+    test("write metadata counts body words only", "word_count: 4" in updated_fm, updated_fm)
+    test("write metadata counts headings", "heading_count: 1" in updated_fm, updated_fm)
+    old_limit = os.environ.get("WIKI_MAX_PAGE_BYTES")
+    os.environ["WIKI_MAX_PAGE_BYTES"] = "1024"
+    try:
+        try:
+            writer_mod._enforce_page_size("x" * 1025)
+            too_large_raised = False
+        except writer_mod.GitHubWriteError:
+            too_large_raised = True
+        test("oversized page write rejected", too_large_raised)
+        try:
+            writer_mod._enforce_page_size("x" * 1024)
+            exact_limit_ok = True
+        except writer_mod.GitHubWriteError:
+            exact_limit_ok = False
+        test("page write at exact limit accepted", exact_limit_ok)
+    finally:
+        if old_limit is None:
+            os.environ.pop("WIKI_MAX_PAGE_BYTES", None)
+        else:
+            os.environ["WIKI_MAX_PAGE_BYTES"] = old_limit
+
+    print("\n20. Performance")
     t0 = time.time()
     for _ in range(50):
         engine.search("python mongodb task")

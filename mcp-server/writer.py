@@ -35,6 +35,30 @@ class GitHubWriteError(RuntimeError):
     """Raised when a GitHub write call fails."""
 
 
+_DEFAULT_MAX_PAGE_BYTES = 512 * 1024
+
+
+def _max_page_bytes() -> int:
+    """Maximum UTF-8 size for one wiki page; configurable for self-hosted installs."""
+    try:
+        return max(1024, int(os.environ.get("WIKI_MAX_PAGE_BYTES", str(_DEFAULT_MAX_PAGE_BYTES))))
+    except ValueError:
+        return _DEFAULT_MAX_PAGE_BYTES
+
+
+def _enforce_page_size(content: str) -> None:
+    size = len(content.encode("utf-8"))
+    limit = _max_page_bytes()
+    if size > limit:
+        raise GitHubWriteError(f"Page content is too large ({size} bytes; limit {limit} bytes)")
+
+
+def _body_without_frontmatter(text: str) -> str:
+    """Return markdown after the first frontmatter block, or the original text when absent."""
+    match = re.match(r"\A---\r?\n[\s\S]*?\r?\n---\r?\n?", text)
+    return text[match.end():] if match else text
+
+
 def _github_api_error(method: str, path: str, response: httpx.Response) -> GitHubWriteError:
     """Build a client-safe API error while keeping details in server logs."""
     log.warning("GitHub %s %s failed: %s %s", method, path, response.status_code, response.text[:500])
@@ -146,6 +170,7 @@ class GitHubWriter:
 
         # Build content with optional frontmatter
         full = _build_page(content, title, tags)
+        _enforce_page_size(full)
 
         return await self.put_file(path, full, f"chatgpt: create {folder}/{name}")
 
@@ -160,13 +185,17 @@ class GitHubWriter:
         if existing is None:
             raise GitHubWriteError(f"Page not found on GitHub: {rel_path}")
         current_text, sha = existing
-        # Preserve frontmatter block but refresh updated_at + body metrics
+        # Preserve frontmatter block but refresh updated_at + body metrics. If the
+        # caller supplied a full frontmatter document despite the body-oriented API,
+        # strip it rather than nesting a second frontmatter block.
+        new_body = _body_without_frontmatter(new_content)
         if current_text.startswith("---"):
-            updated_fm = _update_meta_on_write(current_text, new_content)
+            updated_fm = _update_meta_on_write(current_text, new_body)
             # Splice new body after frontmatter
             parts = updated_fm.split("---", 2)
             if len(parts) >= 3:
-                new_content = "---" + parts[1] + "---\n" + new_content.lstrip()
+                new_content = "---" + parts[1] + "---\n" + new_body.lstrip()
+        _enforce_page_size(new_content)
         msg = f"chatgpt: update {rel_path}"
         if reason:
             msg += f" — {reason[:120]}"
@@ -189,9 +218,11 @@ class GitHubWriter:
             raise GitHubWriteError(f"Page not found on GitHub: {rel_path}")
         current, sha = existing
         new_content = _append_under_heading(current, content, heading)
-        # Refresh updated_at + metrics in frontmatter
+        # Refresh updated_at + metrics in frontmatter; count only the markdown body,
+        # not the YAML metadata block itself.
         if new_content.startswith("---"):
-            new_content = _update_meta_on_write(new_content, new_content)
+            new_content = _update_meta_on_write(new_content, _body_without_frontmatter(new_content))
+        _enforce_page_size(new_content)
         msg = f"chatgpt: append to {rel_path}"
         if heading:
             msg += f" ({heading[:50]})"

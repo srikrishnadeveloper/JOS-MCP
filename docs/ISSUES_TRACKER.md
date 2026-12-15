@@ -3,7 +3,7 @@
 **Audit date:** 2026-06-08  
 **Re-audit (pass 2):** 2026-06-08 — full tree rescan (39 files; widgets/images confirmed removed)  
 **Scope:** Every file under `opensource/` — security, bugs, docs drift, dead code, ops gaps  
-**Test baseline:** `python mcp-server/test_server.py` → **97/97 passed**; `python mcp-server/test_notion_sync.py` → **48/48 passed**
+**Test baseline:** `python mcp-server/test_server.py` → **106/106 passed**; `python mcp-server/test_notion_sync.py` → **48/48 passed**
 
 Use this file to track fixes before a public release. Severity: **CRITICAL** → **INFO**.
 
@@ -28,6 +28,18 @@ Fixed and covered by regression tests:
 - **DEP-001:** direct runtime dependencies are pinned (`mcp==1.30.0`, `httpx==0.29.0`) for reproducible Docker/Render deploys.
 
 Remaining high-priority work is tracked below, especially deeper write integration coverage and documentation drift.
+
+## 2026-12-15 hardening pass 2
+
+Fixed and covered by regression tests:
+
+- **SEC-012:** page writes now enforce a configurable UTF-8 size cap (`WIKI_MAX_PAGE_BYTES`, default 512 KiB) in the GitHub writer, including create/update/append paths. HTTP transports also reject declared MCP bodies over `MCP_MAX_BODY_BYTES` (default 2 MiB) with 413.
+- Append frontmatter metrics now count only the markdown body rather than the YAML metadata block, and update calls tolerate accidentally supplied full frontmatter documents without nesting duplicate metadata.
+- Root wiki pages synchronize to `wiki/<name>.md` rather than a bogus `wiki/root/` path.
+- SSE `/messages` POSTs are covered by the MCP rate limiter in addition to `/mcp`.
+- **DEP-002:** `_test_write.py` uses the already-pinned `httpx` dependency instead of undeclared `requests`.
+- **OPS-003 / INFO-012:** added `SECURITY.md` and linked it plus this tracker from `README.md`.
+- Repaired NUL-byte corruption at the end of `README.md` so GitHub renders it as text again.
 
 ---
 

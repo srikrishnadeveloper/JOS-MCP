@@ -532,6 +532,24 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
         return response
 
 
+class BodyLimitMiddleware(BaseHTTPMiddleware):
+    """Reject oversize MCP POST bodies when the client declares their length."""
+
+    def __init__(self, app, max_bytes: int = 2 * 1024 * 1024):
+        super().__init__(app)
+        self.max_bytes = max_bytes
+
+    async def dispatch(self, request: Request, call_next):
+        if self.max_bytes > 0 and request.method == "POST" and request.url.path.startswith(("/mcp", "/messages")):
+            try:
+                declared = int(request.headers.get("content-length", "0") or "0")
+            except ValueError:
+                declared = 0
+            if declared > self.max_bytes:
+                return JSONResponse({"error": "Request body too large"}, status_code=413)
+        return await call_next(request)
+
+
 class RateLimitMiddleware(BaseHTTPMiddleware):
     """Small fixed-window limiter for MCP POSTs, keyed by client IP.
 
@@ -2086,10 +2104,15 @@ if __name__ == "__main__":
                 rate_limit = int(os.environ.get("MCP_RATE_LIMIT_PER_MINUTE", "120"))
             except ValueError:
                 rate_limit = 120
+            try:
+                max_body_bytes = int(os.environ.get("MCP_MAX_BODY_BYTES", str(2 * 1024 * 1024)))
+            except ValueError:
+                max_body_bytes = 2 * 1024 * 1024
 
             def _secure_app(app):
                 secured = APIKeyMiddleware(app, api_key, allow_query_token)
-                return RateLimitMiddleware(secured, rate_limit)
+                limited = RateLimitMiddleware(secured, rate_limit)
+                return BodyLimitMiddleware(limited, max_body_bytes)
 
             def _secured_http(*args, **kwargs):
                 return _secure_app(_orig_http(*args, **kwargs))
