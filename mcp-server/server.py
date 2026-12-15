@@ -24,7 +24,6 @@ TOOLS: 8 read · 9 write · 3 notion-sync · 2 resources — see README.md
   markdown of a page by id so ChatGPT can display and cite it.
 """
 
-import base64
 import hashlib
 import hmac
 import json

@@ -20,6 +20,7 @@ Layers (read top to bottom):
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
 import os
@@ -79,6 +80,16 @@ class GitHubWriter:
             "User-Agent": "wiki-brain-mcp",
         }
         self.base = f"https://api.github.com/repos/{repo}"
+        self._client: httpx.AsyncClient | None = None
+        self._client_loop: asyncio.AbstractEventLoop | None = None
+
+    async def _http_client(self) -> httpx.AsyncClient:
+        """Reuse one client per writer/event loop so GitHub calls share TLS connections."""
+        loop = asyncio.get_running_loop()
+        if self._client is None or self._client.is_closed or self._client_loop is not loop:
+            self._client = httpx.AsyncClient(headers=self.headers, timeout=20)
+            self._client_loop = loop
+        return self._client
 
     # -------------------------------------------------------------------
     # Low-level GitHub API
@@ -88,20 +99,20 @@ class GitHubWriter:
 
     async def get_file(self, path: str) -> tuple[str, str] | None:
         """Fetch file text + SHA. SHA is required for updates/deletes (optimistic locking)."""
-        async with httpx.AsyncClient() as client:
-            r = await client.get(
-                f"{self.base}/contents/{path}",
-                params={"ref": self.branch},
-                headers=self.headers,
-                timeout=20,
-            )
-            if r.status_code == 404:
-                return None
-            if r.status_code >= 400:
-                raise _github_api_error("GET", path, r)
-            data = r.json()
-            content = base64.b64decode(data["content"]).decode("utf-8")
-            return content, data["sha"]
+        client = await self._http_client()
+        r = await client.get(
+            f"{self.base}/contents/{path}",
+            params={"ref": self.branch},
+            headers=self.headers,
+            timeout=20,
+        )
+        if r.status_code == 404:
+            return None
+        if r.status_code >= 400:
+            raise _github_api_error("GET", path, r)
+        data = r.json()
+        content = base64.b64decode(data["content"]).decode("utf-8")
+        return content, data["sha"]
 
     async def put_file(
         self,
@@ -118,30 +129,30 @@ class GitHubWriter:
         }
         if sha:
             body["sha"] = sha
-        async with httpx.AsyncClient() as client:
-            r = await client.put(
-                f"{self.base}/contents/{path}",
-                headers=self.headers,
-                json=body,
-                timeout=30,
-            )
-            if r.status_code >= 400:
-                raise _github_api_error("PUT", path, r)
-            return r.json()
+        client = await self._http_client()
+        r = await client.put(
+            f"{self.base}/contents/{path}",
+            headers=self.headers,
+            json=body,
+            timeout=30,
+        )
+        if r.status_code >= 400:
+            raise _github_api_error("PUT", path, r)
+        return r.json()
 
     async def delete_file(self, path: str, message: str, sha: str) -> dict:
         """Remove a file. GitHub requires the current SHA to prevent accidental overwrites."""
-        async with httpx.AsyncClient() as client:
-            r = await client.request(
-                "DELETE",
-                f"{self.base}/contents/{path}",
-                headers=self.headers,
-                json={"message": message, "branch": self.branch, "sha": sha},
-                timeout=20,
-            )
-            if r.status_code >= 400:
-                raise _github_api_error("DELETE", path, r)
-            return r.json()
+        client = await self._http_client()
+        r = await client.request(
+            "DELETE",
+            f"{self.base}/contents/{path}",
+            headers=self.headers,
+            json={"message": message, "branch": self.branch, "sha": sha},
+            timeout=20,
+        )
+        if r.status_code >= 400:
+            raise _github_api_error("DELETE", path, r)
+        return r.json()
 
     # -------------------------------------------------------------------
     # High-level wiki helpers (called by server.py MCP tools)
@@ -248,19 +259,19 @@ class GitHubWriter:
     async def list_directory(self, dir_path: str) -> list[dict]:
         """List immediate children under a repo path. Returns [] when missing."""
         dir_path = dir_path.strip("/")
-        async with httpx.AsyncClient() as client:
-            r = await client.get(
-                f"{self.base}/contents/{dir_path}",
-                params={"ref": self.branch},
-                headers=self.headers,
-                timeout=20,
-            )
-            if r.status_code == 404:
-                return []
-            if r.status_code >= 400:
-                raise _github_api_error("LIST", dir_path, r)
-            data = r.json()
-            return [data] if isinstance(data, dict) else data
+        client = await self._http_client()
+        r = await client.get(
+            f"{self.base}/contents/{dir_path}",
+            params={"ref": self.branch},
+            headers=self.headers,
+            timeout=20,
+        )
+        if r.status_code == 404:
+            return []
+        if r.status_code >= 400:
+            raise _github_api_error("LIST", dir_path, r)
+        data = r.json()
+        return [data] if isinstance(data, dict) else data
 
     async def _collect_files_recursive(self, dir_path: str) -> list[tuple[str, str]]:
         """Walk a directory tree — needed because folder delete/rename touches every file."""

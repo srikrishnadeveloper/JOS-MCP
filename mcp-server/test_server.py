@@ -235,6 +235,17 @@ def main():
     test("body limit accepts request at declared size", body_limited.post("/mcp", content="x" * 10).status_code == 200)
     test("body limit rejects oversize request", body_limited.post("/mcp", content="x" * 11).status_code == 413)
 
+    async def writer_client_reuse():
+        import writer as writer_mod_inner
+        gw = writer_mod_inner.GitHubWriter("test-token", "owner/repo")
+        first = await gw._http_client()
+        second = await gw._http_client()
+        await first.aclose()
+        return first is second
+
+    import asyncio as _asyncio
+    test("GitHub writer reuses HTTP client", _asyncio.run(writer_client_reuse()))
+
     print("\n12. Symlink containment")
     import tempfile
     with tempfile.TemporaryDirectory() as td:
