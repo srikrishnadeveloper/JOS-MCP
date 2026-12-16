@@ -87,6 +87,8 @@ class WikiPage:
     size: int
     frontmatter: dict
     wikilinks: list = field(default_factory=list)   # raw link targets extracted from [[...]]
+    body_lower: str = ""
+    title_lower: str = ""
 
 
 class WikiEngine:
@@ -175,6 +177,8 @@ class WikiEngine:
                 content=text, body=body, size=len(text),
                 frontmatter=fm,
                 wikilinks=wikilinks,
+                body_lower=body.lower(),
+                title_lower=title.lower(),
             )
             page_key = self.key_for(folder, f.stem)
             self.pages[page_key] = page
@@ -245,14 +249,13 @@ class WikiEngine:
         for stem, page in self.pages.items():
             if stem not in scores:
                 continue
-            title_lower = page.title.lower()
-            if query_lower in title_lower:
+            if query_lower in page.title_lower:
                 scores[stem] += 8.0
 
         # Boost: exact phrase match in body (only for candidates)
         for stem in list(scores.keys()):
             page = self.pages.get(stem)
-            if page and query_lower in page.body.lower():
+            if page and query_lower in page.body_lower:
                 scores[stem] += 3.0
 
         # Filter by folder
@@ -1280,6 +1283,8 @@ def _local_folder_exists(folder: str) -> bool:
 
 def _index_page_in_engine(engine: WikiEngine, page: WikiPage) -> None:
     """Add or replace a page in name_map + inverted word index (mirrors _load logic)."""
+    page.body_lower = page.body.lower()
+    page.title_lower = page.title.lower()
     page_key = WikiEngine.key_for(page.folder, page.stem)
     engine.pages[page_key] = page
 
