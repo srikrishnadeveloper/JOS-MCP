@@ -1,0 +1,22 @@
+name: Keep backend warm
+
+# Render's free tier suspends the service after ~15 minutes idle, and the next
+# caller pays a 30-60s cold start. Read-only health probe; warns instead of
+# failing so a suspended service does not spam failure notifications.
+
+on:
+  schedule:
+    - cron: '*/12 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping health
+        run: |
+          status=$(curl -s -o /dev/null -w "%{http_code}" -m 120 "https://wiki-brain-mcp.onrender.com/health")
+          echo "health status: $status"
+          if [ "$status" != "200" ]; then
+            echo "::warning::wiki-brain health returned $status"
+          fi
