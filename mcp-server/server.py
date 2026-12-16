@@ -87,6 +87,7 @@ class WikiPage:
     size: int
     frontmatter: dict
     wikilinks: list = field(default_factory=list)   # raw link targets extracted from [[...]]
+    mtime: float = 0.0  # file mtime when indexed, for external-change detection
     body_lower: str = ""
     title_lower: str = ""
 
@@ -140,71 +141,127 @@ class WikiEngine:
 
         wiki_root = self.wiki_dir.resolve()
         for f in self.wiki_dir.rglob("*.md"):
-            try:
-                if not f.resolve().is_relative_to(wiki_root):
-                    logging.getLogger("wiki-brain").warning("Skipping symlinked wiki file outside root: %s", f)
+            self._index_file(f, wiki_root)
+        import time as _time
+        self._last_scan = _time.time()
+
+    def _index_file(self, f: Path, wiki_root: Path | None = None) -> None:
+        """Index a single markdown file into pages + search indexes."""
+        wiki_root = wiki_root or self.wiki_dir.resolve()
+        try:
+            if not f.resolve().is_relative_to(wiki_root):
+                logging.getLogger("wiki-brain").warning("Skipping symlinked wiki file outside root: %s", f)
+                return
+        except OSError:
+            return
+        rel = f.relative_to(self.wiki_dir)
+        folder = str(rel.parent).replace("\\", "/")
+        if folder == ".":
+            folder = "root"
+
+        text = f.read_text(encoding="utf-8", errors="replace")
+        fm, body = self._parse_frontmatter(text)
+
+        title = fm.get("title", f.stem.replace("-", " ").title())
+        title = str(title)
+        aliases = fm.get("aliases", [])
+        if isinstance(aliases, str):
+            aliases = [aliases]
+        elif not isinstance(aliases, list):
+            aliases = [aliases] if aliases not in (None, "") else []
+        aliases = [str(a) for a in aliases if a not in (None, "")]
+        tags = fm.get("tags", [])
+        if isinstance(tags, str):
+            tags = [tags]
+        elif not isinstance(tags, list):
+            tags = [tags] if tags not in (None, "") else []
+        tags = [str(t) for t in tags if t not in (None, "")]
+
+        wikilinks = [m.group(1).strip() for m in _WIKILINK_RE.finditer(body)]
+
+        try:
+            file_mtime = f.stat().st_mtime
+        except OSError:
+            file_mtime = 0.0
+        page = WikiPage(
+            path=f, stem=f.stem, folder=folder,
+            title=title, aliases=aliases, tags=tags,
+            content=text, body=body, size=len(text),
+            frontmatter=fm,
+            wikilinks=wikilinks,
+            mtime=file_mtime,
+            body_lower=body.lower(),
+            title_lower=title.lower(),
+        )
+        page_key = self.key_for(folder, f.stem)
+        self.pages[page_key] = page
+
+        # Build name lookup (stem, title, aliases — all lowercase)
+        for name in [f.stem, title] + aliases:
+            key = name.lower().strip()
+            if key:
+                self.name_map[key] = page_key
+                # Also map hyphenated/spaced variants
+                self.name_map[key.replace(" ", "-")] = page_key
+                self.name_map[key.replace("-", " ")] = page_key
+
+        # Build word-level inverted index
+        words = set(re.findall(r"\b[a-z0-9]{2,}\b", body.lower()))
+        title_words = set(re.findall(r"\b[a-z0-9]{2,}\b", title.lower()))
+        stem_name_words = set(re.findall(r"\b[a-z0-9]{2,}\b", f.stem.replace("-", " ").lower()))
+        tag_words = set()
+        for t in tags:
+            tag_words.update(re.findall(r"\b[a-z0-9]{2,}\b", t.lower()))
+
+        important_words = title_words | stem_name_words | tag_words
+        self.stem_words[page_key] = important_words
+
+        for w in words | important_words:
+            self.word_index[w].add(page_key)
+
+    def _deindex_key(self, page_key: str) -> None:
+        """Remove one page from all indexes (used before re-indexing or pruning)."""
+        self.pages.pop(page_key, None)
+        self.stem_words.pop(page_key, None)
+        keys_to_del = [k for k, v in self.name_map.items() if v == page_key]
+        for k in keys_to_del:
+            self.name_map.pop(k, None)
+        for word, stems in list(self.word_index.items()):
+            if page_key in stems:
+                stems.discard(page_key)
+                if not stems:
+                    self.word_index.pop(word, None)
+
+    def _refresh_external_changes(self) -> None:
+        """Pick up new/modified wiki files edited outside this process.
+
+        Scans the tree at most once every 2 seconds; changed or new files are
+        re-indexed in place. Deletions are handled by _prune_deleted_pages.
+        """
+        import time as _time
+        now = _time.time()
+        if now - getattr(self, "_last_scan", 0) < 2:
+            return
+        self._last_scan = now
+        try:
+            wiki_root = self.wiki_dir.resolve()
+            for f in self.wiki_dir.rglob("*.md"):
+                try:
+                    rel = f.relative_to(self.wiki_dir)
+                    folder = str(rel.parent).replace("\\", "/")
+                    if folder == ".":
+                        folder = "root"
+                    page_key = self.key_for(folder, f.stem)
+                    existing = self.pages.get(page_key)
+                    mtime = f.stat().st_mtime
+                    if existing is None or abs(existing.mtime - mtime) > 1e-6:
+                        if existing is not None:
+                            self._deindex_key(page_key)
+                        self._index_file(f, wiki_root)
+                except (OSError, ValueError):
                     continue
-            except OSError:
-                continue
-            rel = f.relative_to(self.wiki_dir)
-            folder = str(rel.parent).replace("\\", "/")
-            if folder == ".":
-                folder = "root"
-
-            text = f.read_text(encoding="utf-8", errors="replace")
-            fm, body = self._parse_frontmatter(text)
-
-            title = fm.get("title", f.stem.replace("-", " ").title())
-            title = str(title)
-            aliases = fm.get("aliases", [])
-            if isinstance(aliases, str):
-                aliases = [aliases]
-            elif not isinstance(aliases, list):
-                aliases = [aliases] if aliases not in (None, "") else []
-            aliases = [str(a) for a in aliases if a not in (None, "")]
-            tags = fm.get("tags", [])
-            if isinstance(tags, str):
-                tags = [tags]
-            elif not isinstance(tags, list):
-                tags = [tags] if tags not in (None, "") else []
-            tags = [str(t) for t in tags if t not in (None, "")]
-
-            wikilinks = [m.group(1).strip() for m in _WIKILINK_RE.finditer(body)]
-
-            page = WikiPage(
-                path=f, stem=f.stem, folder=folder,
-                title=title, aliases=aliases, tags=tags,
-                content=text, body=body, size=len(text),
-                frontmatter=fm,
-                wikilinks=wikilinks,
-                body_lower=body.lower(),
-                title_lower=title.lower(),
-            )
-            page_key = self.key_for(folder, f.stem)
-            self.pages[page_key] = page
-
-            # Build name lookup (stem, title, aliases — all lowercase)
-            for name in [f.stem, title] + aliases:
-                key = name.lower().strip()
-                if key:
-                    self.name_map[key] = page_key
-                    # Also map hyphenated/spaced variants
-                    self.name_map[key.replace(" ", "-")] = page_key
-                    self.name_map[key.replace("-", " ")] = page_key
-
-            # Build word-level inverted index
-            words = set(re.findall(r"\b[a-z0-9]{2,}\b", body.lower()))
-            title_words = set(re.findall(r"\b[a-z0-9]{2,}\b", title.lower()))
-            stem_name_words = set(re.findall(r"\b[a-z0-9]{2,}\b", f.stem.replace("-", " ").lower()))
-            tag_words = set()
-            for t in tags:
-                tag_words.update(re.findall(r"\b[a-z0-9]{2,}\b", t.lower()))
-
-            important_words = title_words | stem_name_words | tag_words
-            self.stem_words[page_key] = important_words
-
-            for w in words | important_words:
-                self.word_index[w].add(page_key)
+        except OSError:
+            pass
 
     def _prune_deleted_pages(self) -> None:
         """Drop pages whose files were removed on disk (e.g. external git pull)."""
@@ -212,24 +269,13 @@ class WikiEngine:
         if to_prune:
             for p in to_prune:
                 log.info("Pruning deleted page from index: %s (path: %s)", p.stem, p.path)
-                page_key = self.key_for(p.folder, p.stem)
-                self.pages.pop(page_key, None)
-                self.stem_words.pop(page_key, None)
-                # Clean up name_map
-                keys_to_del = [k for k, v in self.name_map.items() if v == page_key]
-                for k in keys_to_del:
-                    self.name_map.pop(k, None)
-                # Clean up word_index
-                for word, stems in list(self.word_index.items()):
-                    if page_key in stems:
-                        stems.discard(page_key)
-                        if not stems:
-                            self.word_index.pop(word, None)
+                self._deindex_key(self.key_for(p.folder, p.stem))
 
     # --- Search ---
 
     def search(self, query: str, folder: str = "", limit: int = 10) -> list[dict]:
         self._prune_deleted_pages()
+        self._refresh_external_changes()
         query_lower = query.lower().strip()
         query_words = set(re.findall(r"\b[a-z0-9]{2,}\b", query_lower))
         if not query_words:
@@ -310,6 +356,7 @@ class WikiEngine:
     def get_page(self, name: str) -> WikiPage | None:
         """Resolve a page by stem, title, alias, or fuzzy match (7-step ladder)."""
         self._prune_deleted_pages()
+        self._refresh_external_changes()
         name_lower = name.lower().strip().strip("/").removesuffix(".md")
         if not name_lower:
             return None
@@ -379,6 +426,7 @@ class WikiEngine:
 
     def list_pages(self, folder: str = "") -> list[dict]:
         self._prune_deleted_pages()
+        self._refresh_external_changes()
         pages = []
         for key, page in sorted(self.pages.items(), key=lambda item: (item[1].folder, item[1].stem)):
             if folder and page.folder.lower() != folder.lower().strip():
