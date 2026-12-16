@@ -545,14 +545,36 @@ class BodyLimitMiddleware(BaseHTTPMiddleware):
         self.max_bytes = max_bytes
 
     async def dispatch(self, request: Request, call_next):
-        if self.max_bytes > 0 and request.method == "POST" and request.url.path.startswith(("/mcp", "/messages")):
-            try:
-                declared = int(request.headers.get("content-length", "0") or "0")
-            except ValueError:
-                declared = 0
-            if declared > self.max_bytes:
+        if not (self.max_bytes > 0 and request.method == "POST" and request.url.path.startswith(("/mcp", "/messages"))):
+            return await call_next(request)
+
+        try:
+            declared = int(request.headers.get("content-length", "0") or "0")
+        except ValueError:
+            declared = 0
+        if declared > self.max_bytes:
+            return JSONResponse({"error": "Request body too large"}, status_code=413)
+
+        # Chunked or otherwise undeclared bodies must be bounded while they are
+        # read, not trusted because no Content-Length header was supplied. The
+        # MCP limit is small (2 MiB by default), so buffering the accepted body
+        # here is bounded and lets downstream handlers consume it normally.
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > self.max_bytes:
                 return JSONResponse({"error": "Request body too large"}, status_code=413)
-        return await call_next(request)
+            body.extend(chunk)
+
+        sent = False
+
+        async def receive():
+            nonlocal sent
+            if not sent:
+                sent = True
+                return {"type": "http.request", "body": bytes(body), "more_body": False}
+            return {"type": "http.disconnect"}
+
+        return await call_next(Request(request.scope, receive))
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):

@@ -199,6 +199,7 @@ Body text
     print("\n11. HTTP auth middleware (API key)")
     import logging
     from starlette.applications import Starlette
+    from starlette.requests import Request as _Request
     from starlette.responses import JSONResponse as _JR
     from starlette.routing import Route
     from starlette.testclient import TestClient
@@ -252,6 +253,36 @@ Body text
     body_limited = TestClient(srv.BodyLimitMiddleware(limited_inner, 10))
     test("body limit accepts request at declared size", body_limited.post("/mcp", content="x" * 10).status_code == 200)
     test("body limit rejects oversize request", body_limited.post("/mcp", content="x" * 11).status_code == 413)
+
+
+    async def chunked_body_request(chunks):
+        scope = {
+            "type": "http", "method": "POST", "path": "/mcp", "headers": [],
+            "query_string": b"", "server": ("test", 80), "scheme": "http", "client": ("test", 1),
+        }
+        sent = 0
+        async def receive():
+            nonlocal sent
+            if sent < len(chunks):
+                chunk = chunks[sent]
+                sent += 1
+                return {"type": "http.request", "body": chunk, "more_body": sent < len(chunks)}
+            return {"type": "http.request", "body": b"", "more_body": False}
+        return _Request(scope, receive)
+
+    async def exercise_chunked_limit():
+        middleware = srv.BodyLimitMiddleware(limited_inner, 10)
+        seen = []
+        async def call_next(req):
+            seen.append(await req.body())
+            return _JR({"ok": True})
+        small = await middleware.dispatch(await chunked_body_request([b"abc", b"def"]), call_next)
+        large = await middleware.dispatch(await chunked_body_request([b"abcdef", b"ghijkl"]), call_next)
+        return small.status_code, large.status_code, seen
+
+    small_status, large_status, chunked_seen = asyncio.run(exercise_chunked_limit())
+    test("body limit accepts chunked request at actual size", small_status == 200 and chunked_seen == [b"abcdef"])
+    test("body limit rejects oversize chunked request", large_status == 413)
 
     async def writer_client_reuse():
         import writer as writer_mod_inner
