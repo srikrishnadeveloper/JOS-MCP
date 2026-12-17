@@ -99,6 +99,8 @@ Copy `.env.example` → `.env`:
 3. Set `MCP_API_KEY` and optional `GITHUB_*` vars
 4. Connect ChatGPT — [docs/CHATGPT.md](docs/CHATGPT.md)
 
+Contributors: security/bug remediation status lives in [docs/ISSUES_TRACKER.md](docs/ISSUES_TRACKER.md).
+
 ## Project structure
 
 ```
@@ -109,7 +111,7 @@ wiki-brain/
 │   └── sanitize.py      # Output redaction
 ├── wiki/                # Demo markdown vault (replace with yours)
 ├── scripts/             # install.ps1, start.ps1, install.sh, start.sh
-├── docs/                # GITHUB.md, CHATGPT.md, RENDER.md
+├── docs/                # GITHUB.md, CHATGPT.md, RENDER.md, ISSUES_TRACKER.md
 ├── examples/            # MCP config templates
 ├── CLAUDE.md            # Agent wiki maintenance schema
 ├── Dockerfile
