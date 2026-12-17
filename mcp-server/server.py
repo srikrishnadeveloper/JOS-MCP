@@ -537,10 +537,14 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
 
         # Public health / root endpoints — no auth, short-circuit
         if path in ("/health", "/healthz"):
+            # Include the deploy stamp — without it a stale production is
+            # indistinguishable from a current one (the same blindness that hid
+            # the store backend's weeks-old deploy for days).
             return JSONResponse({
                 "status": "ok",
                 "service": "wiki-brain",
                 "transport": "streamable-http",
+                "commit": os.environ.get("RENDER_GIT_COMMIT") or "unknown",
             })
 
         q_token = request.query_params.get("token", "")
