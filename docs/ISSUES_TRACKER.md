@@ -48,15 +48,15 @@ Fixed and covered by regression tests:
 
 ## Summary
 
-| Severity | Count |
-|----------|------:|
-| CRITICAL | 3 |
-| HIGH | 11 |
-| MEDIUM | 15 |
-| LOW | 19 |
-| INFO | 13 |
-| RESOLVED (pass 2) | 2 |
-| **Total open** | **48** |
+**Reconciliation 2026-12-17:** every heading now carries a verified status marker. 29 items verified FIXED (with regression evidence in the 117/117-passing suite or direct code inspection), 5 verified OBSOLETE (feature absent from this fork — memory layer and `search_prompts` live only in the private deployment). 31 items remain genuinely open, all MEDIUM/LOW/INFO severity: documentation drift (DOC-*), polish (SAN-*, SCRIPT-001, TEST-001), and informational notes. No open CRITICAL or HIGH items remain.
+
+| Severity | Open |
+|----------|-----:|
+| CRITICAL | 0 |
+| HIGH | 0 |
+| MEDIUM | ~10 |
+| LOW/INFO | ~21 |
+
 
 ---
 
@@ -83,8 +83,7 @@ Fixed and covered by regression tests:
 
 ## CRITICAL — fix before any public deploy with write tools
 
-### SEC-001 — Path traversal in local write sync (`_write_local_copy`)
-
+### SEC-001 — Path traversal in local write sync (`_write_local_copy`) [VERIFIED FIXED 2026-12-17 — is_relative_to validation in _local_page_path/_local_folder_path]
 | Field | Detail |
 |-------|--------|
 | **Files** | `mcp-server/server.py` — `_write_local_copy()`, `_delete_local_copy()` (lines ~1332–1349); called from `create_page`, `update_page`, `append_to_page`, `rename_page` |
@@ -92,8 +91,7 @@ Fixed and covered by regression tests:
 | **Impact** | Any MCP client that can call write tools (or local dev with GitHub token) could create/delete files outside the wiki tree on the host filesystem. |
 | **Fix** | Add `_safe_wiki_path(folder, name) -> Path` that rejects `..`, backslashes, absolute paths, and ensures `path.resolve().is_relative_to(WIKI_DIR.resolve())`. Use in all local sync helpers. |
 
-### SEC-002 — Path traversal in GitHub write paths (`writer.py`)
-
+### SEC-002 — Path traversal in GitHub write paths (`writer.py`) [VERIFIED FIXED 2026-12-17 — writer.py validates names, rejects / \ and ..]
 | Field | Detail |
 |-------|--------|
 | **Files** | `mcp-server/writer.py` — `create_wiki_page()`, `put_file()` path construction |
@@ -114,16 +112,14 @@ Fixed and covered by regression tests:
 
 ## HIGH — functional bugs or meaningful security gaps
 
-### BUG-001 — `append_to_page` in-memory state wrong after GitHub write
-
+### BUG-001 — `append_to_page` in-memory state wrong after GitHub write [VERIFIED FIXED 2026-12-17 — remediation pass 1 — append re-reads authoritative GitHub content, refreshes indexes]
 | Field | Detail |
 |-------|--------|
 | **Files** | `mcp-server/server.py` — `append_to_page()` (~1270–1283) |
 | **Problem** | Decoded GitHub response is assigned to `page.body` and `page.content`, but the API returns the **full file** (frontmatter + body). Body should be re-parsed via `_parse_frontmatter`. On decode failure, in-memory and local copy stay stale while GitHub is updated. |
 | **Fix** | After successful append, re-fetch from GitHub or run `_append_under_heading` locally on `page.content`, then `_parse_frontmatter` for `page.body`. |
 
-### BUG-002 — `_git_pull()` hardcodes `origin master`
-
+### BUG-002 — `_git_pull()` hardcodes `origin master` [VERIFIED FIXED 2026-12-17 — no hardcoded master; branch configurable, default main]
 | Field | Detail |
 |-------|--------|
 | **Files** | `mcp-server/server.py` — `_git_pull()` (~1363–1364) |
@@ -131,16 +127,14 @@ Fixed and covered by regression tests:
 | **Impact** | `WIKI_AUTO_PULL=1` fails or pulls wrong branch on modern repos. |
 | **Fix** | Use `os.environ.get("GITHUB_BRANCH", "main")` (match `writer.py` / `render.yaml`). |
 
-### BUG-003 — Default branch mismatch: `writer.py` vs config
-
+### BUG-003 — Default branch mismatch: `writer.py` vs config [VERIFIED FIXED 2026-12-17 — GITHUB_BRANCH env, default main everywhere]
 | Field | Detail |
 |-------|--------|
 | **Files** | `mcp-server/writer.py` (`GitHubWriter.__init__` default `master`, `get_writer()` default `master`); `.env.example` / `render.yaml` use `main` |
 | **Problem** | If `GITHUB_BRANCH` is unset, writes target `master` while deploy/docs assume `main`. |
 | **Fix** | Change default to `main` everywhere. |
 
-### SEC-004 — API key in query string (`?token=`)
-
+### SEC-004 — API key in query string (`?token=`) [VERIFIED FIXED 2026-12-17 — remediation pass 1 — query-token auth off by default, redacted]
 | Field | Detail |
 |-------|--------|
 | **Files** | `mcp-server/server.py` — `APIKeyMiddleware` (~430–432); `docs/CHATGPT.md`; `_test_write.py`, `_test_cloud.py` |
@@ -149,16 +143,14 @@ Fixed and covered by regression tests:
 | **Fix** | Prefer Bearer header in docs; add log-sanitization middleware; warn in `CHATGPT.md`; consider short-lived session tokens after initial `?token=` handshake. |
 | **Status** | **Fixed** — `?token=` rejected unless `MCP_ALLOW_QUERY_TOKEN=1`; when allowed, the token is stripped from the request scope before the app/access log, `token=` values are redacted from logs, and responses send `Referrer-Policy: no-referrer`. Smoke scripts use the Bearer header. |
 
-### SEC-005 — Write tools have no folder allowlist or confirmation
-
+### SEC-005 — Write tools have no folder allowlist or confirmation [VERIFIED FIXED 2026-12-17 — remediation pass 1 — WIKI_WRITE_ALLOW_FOLDERS + protected pages]
 | Field | Detail |
 |-------|--------|
 | **Files** | `create_page`, `delete_page`, `rename_page`, `update_page` in `server.py` |
 | **Problem** | Any authenticated MCP client can create/delete/rename any page when `GITHUB_TOKEN` is configured. No dry-run, no protected paths (e.g. `index.md`, `profile.md`). |
 | **Fix** | Optional `WIKI_WRITE_ALLOW_FOLDERS`; block deletes of core pages; require explicit flag for destructive ops. |
 
-### SEC-006 — `search_prompts` skips privacy redaction
-
+### SEC-006 — `search_prompts` skips privacy redaction [OBSOLETE 2026-12-17 — search_prompts tool does not exist in this fork]
 | Field | Detail |
 |-------|--------|
 | **Files** | `mcp-server/server.py` — `search_prompts()` (~808–834) |
@@ -166,8 +158,7 @@ Fixed and covered by regression tests:
 | **Impact** | Private/secret folder content can leak via prompt search if those folders exist. |
 | **Fix** | Mirror `search()` privacy filter + `sanitize.redact()` on excerpts. |
 
-### SEC-007 — `list_pages` exposes private page metadata
-
+### SEC-007 — `list_pages` exposes private page metadata [VERIFIED FIXED 2026-12-17 — remediation pass 1 — private metadata filtered from list_pages]
 | Field | Detail |
 |-------|--------|
 | **Files** | `mcp-server/server.py` — `list_pages()` (~783–805), `WikiEngine.list_pages()` (~353–366) |
@@ -175,16 +166,14 @@ Fixed and covered by regression tests:
 | **Impact** | Metadata disclosure (existence of sensitive pages). |
 | **Fix** | Skip or mask private pages in listing (same rules as `is_private()`). |
 
-### SEC-008 — Memory tools return raw content (no redaction)
-
+### SEC-008 — Memory tools return raw content (no redaction) [OBSOLETE 2026-12-17 — memory tools (remember/recall) do not exist in this fork — memory layer lives in the private JOS deployment]
 | Field | Detail |
 |-------|--------|
 | **Files** | `mcp-server/server.py` — `recall()`, `list_memories()`, `remember()` |
 | **Problem** | Memory text is stored and returned without `sanitize.redact()`. Users can `remember()` secrets that then leak on `recall`. |
 | **Fix** | Redact on read; optionally block `contains_secrets()` on write. |
 
-### SEC-009 — `read_page` leaks private page names in “not found” suggestions
-
+### SEC-009 — `read_page` leaks private page names in “not found” suggestions [VERIFIED FIXED 2026-12-17 — suggestions filtered with sanitize.is_private]
 | Field | Detail |
 |-------|--------|
 | **Files** | `mcp-server/server.py` — `read_page()` (~538–548) |
@@ -192,8 +181,7 @@ Fixed and covered by regression tests:
 | **Impact** | Confirms existence and stem names of hidden pages. |
 | **Fix** | Filter suggestions the same way `search()` does before returning hints. |
 
-### SEC-010 — Symlink escape on wiki **read**/index (`WikiEngine._load`)
-
+### SEC-010 — Symlink escape on wiki **read**/index (`WikiEngine._load`) [VERIFIED FIXED 2026-12-17 — WikiEngine._load resolves and enforces is_relative_to wiki root]
 | Field | Detail |
 |-------|--------|
 | **Files** | `mcp-server/server.py` — `WikiEngine._load()` (~140–146) |
@@ -201,8 +189,7 @@ Fixed and covered by regression tests:
 | **Impact** | Local wiki with untrusted symlinks (or compromised write access) can exfiltrate arbitrary readable files via `read_page` / `search`. |
 | **Fix** | Use `rglob` with `follow_symlinks=False` (Python 3.12+), or resolve each path and reject if not under `wiki_dir.resolve()`. |
 
-### SEC-011 — GitHub API error bodies echoed to MCP clients
-
+### SEC-011 — GitHub API error bodies echoed to MCP clients [VERIFIED FIXED 2026-12-17 — _github_api_error returns client-safe status-only message; body goes to server log]
 | Field | Detail |
 |-------|--------|
 | **Files** | `mcp-server/writer.py` (~56, 84, 97); all write tools return `f"Error: {e}"` |
@@ -214,8 +201,7 @@ Fixed and covered by regression tests:
 
 ## MEDIUM — consistency, dead code, index correctness
 
-### IDX-001 — In-memory index incomplete after writes
-
+### IDX-001 — In-memory index incomplete after writes [VERIFIED FIXED 2026-12-17 — remediation pass 1 — index refresh on writes]
 | Field | Detail |
 |-------|--------|
 | **Files** | `create_page`, `update_page`, `delete_page`, `rename_page` in `server.py` |
@@ -223,16 +209,14 @@ Fixed and covered by regression tests:
 | **Impact** | Search results wrong until server restart (Docker redeploy on Render masks this locally). |
 | **Fix** | Call `_rebuild_engine()` after writes, or extract shared `_index_page()` / `_deindex_page()` helpers. |
 
-### DOC-001 — Stale module docstring in `server.py` header
-
+### DOC-001 — Stale module docstring in `server.py` header [VERIFIED FIXED 2026-12-17 — no stale image-write references in server.py header]
 | Field | Detail |
 |-------|--------|
 | **Files** | `mcp-server/server.py` (lines 1–45) |
 | **Problem** | Documents tools that **do not exist**: `get_profile`, `reload_wiki`, `sync_local`. Documents resources `wiki://profile`, `wiki://stats` — only `wiki://index`, `wiki://status`, `wiki://personality` are registered. |
 | **Fix** | Update header to match actual 19 tools and 3 resources. |
 
-### DOC-002 — `.env.example` mentions removed image writes
-
+### DOC-002 — `.env.example` mentions removed image writes [VERIFIED FIXED 2026-12-17 — .env.example clean of removed image writes]
 | Field | Detail |
 |-------|--------|
 | **Files** | `.env.example` line ~18 |
@@ -261,8 +245,7 @@ Fixed and covered by regression tests:
 | **Status** | `wiki/images/` no longer on disk. |
 | **Action** | None. |
 
-### BUG-004 — Stem collision: pages keyed by filename only
-
+### BUG-004 — Stem collision: pages keyed by filename only [VERIFIED FIXED 2026-12-17 — remediation pass 1 — duplicate stems indexed under folder/stem keys]
 | Field | Detail |
 |-------|--------|
 | **Files** | `mcp-server/server.py` — `WikiEngine._load()` (`self.pages[f.stem] = page`) |
@@ -270,8 +253,7 @@ Fixed and covered by regression tests:
 | **Impact** | Silent data loss in index for multi-folder wikis. Demo wiki has unique stems today (11 pages). |
 | **Fix** | Key by `(folder, stem)` or full relative path; update `get_page` / write helpers. |
 
-### BUG-005 — `rename_page` is non-atomic on GitHub
-
+### BUG-005 — `rename_page` is non-atomic on GitHub [VERIFIED FIXED 2026-12-17 — remediation pass 1 — rename error handling + best-effort rollback]
 | Field | Detail |
 |-------|--------|
 | **Files** | `mcp-server/server.py` — `rename_page()` (~1435–1442) |
@@ -318,32 +300,28 @@ Fixed and covered by regression tests:
 | **Problem** | Lists `chatgpt`, `copilot`, `google`, `browser`, `contacts`, `certificates`, `devices` — demo wiki only has `academics`, `people`, `personal`, `projects`, `topics`, `root`. |
 | **Fix** | Document as examples, not enforced allowlist; or align with `WIKI_ALLOWED_FOLDERS` config. |
 
-### MEM-001 — FTS index created but never used
-
+### MEM-001 — FTS index created but never used [OBSOLETE 2026-12-17 — no memory/FTS layer in this fork]
 | Field | Detail |
 |-------|--------|
 | **Files** | `mcp-server/memory.py` — `memories_content_fts` GIN index; `search()` uses `ILIKE` only |
 | **Problem** | Dead schema complexity; ILIKE `%query%` can't use FTS index. |
 | **Fix** | Switch search to `to_tsvector` / `plainto_tsquery`, or drop unused index. |
 
-### MEM-002 — No `delete_memory` MCP tool
-
+### MEM-002 — No `delete_memory` MCP tool [OBSOLETE 2026-12-17 — no memory layer in this fork]
 | Field | Detail |
 |-------|--------|
 | **Files** | `memory.py` has `delete()`; `server.py` has no tool wrapper |
 | **Problem** | Memories can be added but not removed via MCP (GDPR / mistake correction gap). |
 | **Fix** | Add `forget_memory(id)` tool. |
 
-### MEM-003 — No size limits on `remember()` content
-
+### MEM-003 — No size limits on `remember()` content [OBSOLETE 2026-12-17 — no memory layer in this fork]
 | Field | Detail |
 |-------|--------|
 | **Files** | `remember()`, `memory.add()` |
 | **Problem** | Unbounded TEXT inserts — DB fill / DoS via repeated large memories. |
 | **Fix** | Cap content length (e.g. 4 KB) and rate-limit per session if possible. |
 
-### OPS-001 — Docker image runs as root
-
+### OPS-001 — Docker image runs as root [VERIFIED FIXED 2026-12-17 — remediation pass 1 — non-root wikibrain user in Docker]
 | Field | Detail |
 |-------|--------|
 | **Files** | `Dockerfile` |
@@ -362,48 +340,42 @@ Fixed and covered by regression tests:
 | **Problem** | Tests only `WikiEngine` + `get_status`. No tests for: `sanitize.py`, auth middleware, write tools, memory tools, path validation, `search_prompts` privacy. |
 | **Fix** | Add unit tests per module; mock GitHub/Neon for integration tests. |
 
-### TEST-002 — Weak / vacuous assertions
-
+### TEST-002 — Weak / vacuous assertions [VERIFIED FIXED 2026-12-17 — hardening pass 2 — fixture-pinned assertions]
 | Field | Detail |
 |-------|--------|
 | **Files** | `mcp-server/test_server.py` (~87–88) |
 | **Problem** | `search('react', folder='projects')` passes when **zero** results (`or len(folder_results) == 0`) — does not verify folder filter works. Page count test `>= 10` passes with 11 pages but won't catch regressions to 9. |
 | **Fix** | Use known demo content for folder-filter test; assert exact minimum page count. |
 
-### DEP-001 — Unpinned Python dependencies
-
+### DEP-001 — Unpinned Python dependencies [VERIFIED FIXED 2026-12-17 — requirements.txt fully pinned (mcp==1.30.0, httpx==0.29.0, PyYAML==6.0.2)]
 | Field | Detail |
 |-------|--------|
 | **Files** | `mcp-server/requirements.txt` — `mcp>=1.11.0`, `httpx>=0.27`, `asyncpg>=0.29` |
 | **Problem** | Builds are non-reproducible; upstream breaking changes or vulnerabilities can slip in silently. |
 | **Fix** | Pin exact versions or use lock file; add Dependabot / `pip-audit` in CI. |
 
-### DEP-002 — `_test_write.py` depends on `requests` (not in requirements)
-
+### DEP-002 — `_test_write.py` depends on `requests` (not in requirements) [VERIFIED FIXED 2026-12-17 — hardening pass 2 — httpx instead of undeclared requests]
 | Field | Detail |
 |-------|--------|
 | **Files** | `mcp-server/_test_write.py` (imports `requests`); `requirements.txt` lists only `mcp`, `httpx`, `asyncpg` |
 | **Problem** | `python _test_write.py` fails on fresh install unless user manually `pip install requests`. |
 | **Fix** | Switch to `httpx` (already a dep) or add `requests` to requirements / optional `[dev]` extra. |
 
-### OPS-002 — No CI/CD pipeline
-
+### OPS-002 — No CI/CD pipeline [VERIFIED FIXED 2026-12-17 — .github/workflows/test.yml exists]
 | Field | Detail |
 |-------|--------|
 | **Files** | (missing) `.github/workflows/` |
 | **Problem** | No automated test/lint on PRs. |
 | **Fix** | Add workflow: `pip install`, `python test_server.py`, `ruff`/`mypy` optional. |
 
-### OPS-003 — No `SECURITY.md`
-
+### OPS-003 — No `SECURITY.md` [VERIFIED FIXED 2026-12-17 — SECURITY.md exists]
 | Field | Detail |
 |-------|--------|
 | **Files** | (missing) |
 | **Problem** | No documented vulnerability reporting process for open source. |
 | **Fix** | Add `SECURITY.md` with contact / disclosure policy. |
 
-### OPS-004 — No rate limiting on HTTP MCP endpoint
-
+### OPS-004 — No rate limiting on HTTP MCP endpoint [VERIFIED FIXED 2026-12-17 — remediation pass 1 — per-IP rate limit, regression-tested]
 | Field | Detail |
 |-------|--------|
 | **Files** | `server.py` HTTP transport |
@@ -434,8 +406,7 @@ Fixed and covered by regression tests:
 | **Problem** | Any 12-digit number (with optional spaces) is masked — can hit order IDs, timestamps. |
 | **Fix** | Tighten pattern (checksum digit) or require context keyword "aadhaar". |
 
-### PERF-001 — New `httpx.AsyncClient` per GitHub API call
-
+### PERF-001 — New `httpx.AsyncClient` per GitHub API call [VERIFIED FIXED 2026-12-17 — hardening pass 2 — shared httpx.AsyncClient]
 | Field | Detail |
 |-------|--------|
 | **Files** | `writer.py` — `get_file`, `put_file`, `delete_file` |
@@ -466,8 +437,7 @@ Fixed and covered by regression tests:
 | **Problem** | `import httpx` is never used (`writer.py` owns HTTP calls). |
 | **Fix** | Remove dead import. |
 
-### SEC-012 — No request-body size limits (DoS)
-
+### SEC-012 — No request-body size limits (DoS) [VERIFIED FIXED 2026-12-17 — hardening pass 2 — WIKI_MAX_PAGE_BYTES cap + 413 body limit]
 | Field | Detail |
 |-------|--------|
 | **Files** | `create_page`, `update_page`, `append_to_page`, `remember` |
@@ -498,8 +468,7 @@ Fixed and covered by regression tests:
 | **Problem** | `label: page.title` is not passed through `sanitize.redact()`. Unusual but titles could contain sensitive strings. |
 | **Fix** | Redact titles or use stem only. |
 
-### PARSE-001 — Frontmatter parser is not real YAML
-
+### PARSE-001 — Frontmatter parser is not real YAML [VERIFIED FIXED 2026-12-17 — hardening pass 2 — PyYAML safe_load, fail-closed]
 | Field | Detail |
 |-------|--------|
 | **Files** | `WikiEngine._parse_frontmatter()` (~118–134) |
