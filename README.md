@@ -54,7 +54,7 @@ Or merge this block:
 
 ```json
 {
-  "servers": {
+  "mcpServers": {
     "wiki-brain": {
       "type": "stdio",
       "command": "python",

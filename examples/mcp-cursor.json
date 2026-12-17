@@ -1,6 +1,6 @@
 {
-  "_comment": "LEARN: Cursor reads this to spawn server.py as a subprocess. Replace paths with your clone.",
-  "servers": {
+  "_comment": "LEARN: Cursor reads .cursor/mcp.json with the mcpServers top-level key to spawn server.py as a subprocess. Replace paths with your clone.",
+  "mcpServers": {
     "wiki-brain": {
       "type": "stdio",
       "command": "python",
