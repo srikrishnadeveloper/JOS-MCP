@@ -511,7 +511,7 @@ Suite: 201/201 main, 62/62 notion, 15/15 health.
 |--------|
 | Documented in `RENDER.md`; ChatGPT may timeout on first request. |
 
-### INFO-006 — Docker not verified locally
+### INFO-006 — Docker not verified locally [VERIFIED FIXED 2026-12-18 — image built and booted locally: /health 200, unauthenticated POST correctly 401s, runs as non-root wikibrain. Note: Docker Hub rate-limits anonymous pulls on shared IPs — the ECR mirror public.ecr.aws/docker/library/python works as a build base substitute]
 
 | Detail |
 |--------|

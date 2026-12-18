@@ -227,6 +227,7 @@ class GitHubWriter:
         sha: str | None = None,
     ) -> dict:
         """Create (no sha) or update (with sha) a file. Content is base64-encoded for the API."""
+        _check_repo_path(path)
         body = {
             "message": message,
             "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),
@@ -248,6 +249,7 @@ class GitHubWriter:
     @_serialized
     async def delete_file(self, path: str, message: str, sha: str) -> dict:
         """Remove a file. GitHub requires the current SHA to prevent accidental overwrites."""
+        _check_repo_path(path)
         client = await self._http_client()
         r = await client.request(
             "DELETE",
@@ -305,6 +307,7 @@ class GitHubWriter:
         reason: str = "",
     ) -> dict:
         """Replace a wiki page entirely. rel_path is relative to repo root, e.g. wiki/people/jordan-friend.md."""
+        _check_repo_path(rel_path)
         existing = await self.get_file(rel_path)
         if existing is None:
             raise GitHubWriteError(f"Page not found on GitHub: {rel_path}")
@@ -350,6 +353,7 @@ class GitHubWriter:
         # a pure function of whatever the current content is — both writers'
         # appends land, nothing is clobbered. update/replace must surface the
         # conflict instead because retrying those would destroy the other write.
+        _check_repo_path(rel_path)
         for attempt in (1, 2):
             existing = await self.get_file(rel_path)
             if existing is None:
@@ -399,6 +403,7 @@ class GitHubWriter:
         content: str,
     ) -> dict:
         """Replace the body of one section, atomically with the usual contents-API write."""
+        _check_repo_path(rel_path)
         existing = await self.get_file(rel_path)
         if existing is None:
             raise GitHubWriteError(f"Page not found on GitHub: {rel_path}")
@@ -417,6 +422,7 @@ class GitHubWriter:
 
     @_serialized
     async def delete_wiki_page(self, rel_path: str, reason: str) -> dict:
+        _check_repo_path(rel_path)
         existing = await self.get_file(rel_path)
         if existing is None:
             raise GitHubWriteError(f"Page not found on GitHub: {rel_path}")
@@ -1180,6 +1186,19 @@ def _iter_headings_fence_aware(lines: list[str]):
             level = len(stripped) - len(stripped.lstrip("#"))
             text = stripped.lstrip("#").strip()
             yield i, level, text
+
+
+def _check_repo_path(path: str) -> None:
+    """Reject repo paths that could escape their intended directory.
+
+    Defense in depth: tool-layer validation exists, but the writer is the last
+    gate before the GitHub API — a bug or future caller must not write outside
+    the wiki tree through it. (Regression-restored: lost in a wholesale copy.)
+    """
+    if not path or path.startswith("/") or "\\" in path:
+        raise GitHubWriteError(f"Unsafe repo path: {path!r}")
+    if any(seg in ("", ".", "..") for seg in path.split("/")):
+        raise GitHubWriteError(f"Unsafe repo path: {path!r}")
 
 
 def _block_present(region: str, block: str) -> bool:
