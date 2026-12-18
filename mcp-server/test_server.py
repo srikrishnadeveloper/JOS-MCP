@@ -1222,6 +1222,24 @@ Body text
         _safe_ok = False
     test("writer accepts safe repo path", _safe_ok, "wiki/topics/page.md passes")
 
+    # 51. Notion propagation pins — mirror-staleness class must never regress:
+    #     renames and folder-deletes must invoke the propagation hooks, or the
+    #     Notion mirror silently diverges forever (fixed 2026-12-18).
+    _src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "server.py")).read()
+
+    def _tool_body(name):
+        _i = _src.find(f"async def {name}(")
+        _j = _src.find("\n@mcp_server.tool", _i + 20)
+        return _src[_i:_j if _j != -1 else len(_src)]
+
+    _rb = _tool_body("rename_page")
+    test("rename_page propagates notion (archive old path)", "delete_file_if_configured" in _rb, "mirror staleness regression")
+    test("rename_page propagates notion (push new path)", "_maybe_notion_push" in _rb, "mirror staleness regression")
+    _db = _tool_body("delete_folder")
+    test("delete_folder propagates notion per page", "delete_file_if_configured" in _db, "mirror staleness regression")
+    _mb = _tool_body("move_page")
+    test("move_page delegates to rename_page", "rename_page" in _mb, "delegation broken")
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0
