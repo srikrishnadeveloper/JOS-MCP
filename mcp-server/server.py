@@ -157,6 +157,45 @@ def _hydrate_wiki_from_github() -> "Path | None":
         return None
 
 
+def _start_rehydrate_thread() -> None:
+    """Re-pull the vault periodically so a long-running cloud service reflects
+    edits made through OTHER clients (direct GitHub edits, other sessions,
+    another machine). Without this the hydrated snapshot froze at boot while
+    the wiki kept evolving — reads would serve steadily staler content.
+    Runs as a daemon thread: hydration is blocking IO, and the engine swap is
+    an atomic global reassignment — in-flight queries finish on the old index.
+    """
+    if os.environ.get("WIKI_HYDRATE", "").strip() != "1":
+        return
+    try:
+        interval_min = int(os.environ.get("WIKI_HYDRATE_INTERVAL_MINUTES", "30"))
+    except ValueError:
+        interval_min = 30
+    interval_min = max(5, interval_min)
+
+    import threading
+
+    def _loop() -> None:
+        import time as _time
+        while True:
+            _time.sleep(interval_min * 60)
+            try:
+                new_dir = _hydrate_wiki_from_github()
+                if new_dir is not None:
+                    global WIKI_DIR, _engine
+                    WIKI_DIR = new_dir
+                    _engine = WikiEngine(new_dir)
+                    logging.getLogger("wiki-brain.hydrate").info(
+                        "[hydrate] refreshed vault index from GitHub"
+                    )
+            except Exception as exc:  # never kill the thread
+                logging.getLogger("wiki-brain.hydrate").warning(
+                    "[hydrate] refresh failed (%s) — serving existing index", type(exc).__name__
+                )
+
+    threading.Thread(target=_loop, daemon=True, name="wiki-rehydrate").start()
+
+
 _hydrated = _hydrate_wiki_from_github()
 WIKI_DIR = _hydrated if _hydrated is not None else Path(os.environ.get(
     "WIKI_BRAIN_DIR",
@@ -3134,4 +3173,5 @@ if __name__ == "__main__":
             mcp_server.streamable_http_app = _secured_http  # type: ignore[method-assign]
             mcp_server.sse_app = _secured_sse              # type: ignore[method-assign]
 
+    _start_rehydrate_thread()
     mcp_server.run(transport=transport)
