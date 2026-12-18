@@ -18,7 +18,7 @@ HOW IT RUNS:
   Local:  python server.py  →  stdio  →  Cursor spawns this as a subprocess
   Cloud:  Docker on Render  →  HTTP   →  ChatGPT calls https://you.onrender.com/mcp
 
-TOOLS: 19 read · 14 write · 3 notion-sync · 1 fetch · 2 resources — see README.md
+TOOLS: 19 read · 15 write · 3 notion-sync · 1 fetch · 2 resources — see README.md
   ChatGPT connectors use the `search` + `fetch` pair (OpenAI MCP schema);
   `search` returns {results:[{id,title,url}]} and `fetch` returns the full
   markdown of a page by id so ChatGPT can display and cite it.
@@ -26,6 +26,8 @@ TOOLS: 19 read · 14 write · 3 notion-sync · 1 fetch · 2 resources — see RE
 
 import hashlib
 import hmac
+import httpx
+import ipaddress
 import json
 import logging
 import os
@@ -41,7 +43,7 @@ from types import SimpleNamespace
 from dataclasses import dataclass, field
 from collections import defaultdict
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
 import yaml
 from typing_extensions import TypedDict
@@ -3363,6 +3365,244 @@ async def rename_folder(old_folder: str, new_folder: str, reason: str = "") -> s
 
 
 # --- Page CRUD ---
+
+_IMAGE_MAX_BYTES = int(os.environ.get("IMAGE_MAX_BYTES", str(20 * 1024 * 1024)))
+_IMAGE_MAX_REDIRECTS = 3
+
+
+class UnsafeURLError(ValueError):
+    """Raised when an outbound fetch target is not allowed."""
+
+
+def _is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address):
+        mapped = ip.ipv4_mapped or ip.sixtofour
+        if mapped is not None:
+            ip = mapped
+    return ip.is_global and not ip.is_multicast
+
+
+async def _resolve_public_ip(host: str, port: int) -> str:
+    import asyncio as _asyncio
+    import socket as _socket
+
+    try:
+        infos = await _asyncio.get_running_loop().getaddrinfo(
+            host, port, type=_socket.SOCK_STREAM
+        )
+    except OSError as e:
+        raise UnsafeURLError(f"cannot resolve host '{host}'") from e
+    addrs = {info[4][0] for info in infos}
+    if not addrs:
+        raise UnsafeURLError(f"cannot resolve host '{host}'")
+    for a in addrs:
+        if not _is_public_ip(ipaddress.ip_address(a.split("%", 1)[0])):
+            raise UnsafeURLError(f"host '{host}' resolves to a non-public address")
+    return sorted(addrs)[0]
+
+
+def _host_allowed(host: str, allowed: tuple[str, ...]) -> bool:
+    return any(host == a or host.endswith("." + a) for a in allowed)
+
+
+async def _safe_fetch(
+    url: str,
+    allowed_hosts: tuple[str, ...] | None,
+    max_bytes: int = _IMAGE_MAX_BYTES,
+    timeout: float = 60,
+    return_headers: bool = False,
+):
+    """GET an https URL pinned to a vetted public IP.
+
+    When allowed_hosts is a tuple the host must match it; None means any host
+    is acceptable — the SSRF defense is the public-IP pinning either way (DNS
+    is resolved up front, every address must be globally routable, and the
+    connection targets the vetted IP directly). Redirects are followed manually
+    (each hop re-validated) and the body is capped at max_bytes.
+    """
+    for _ in range(_IMAGE_MAX_REDIRECTS + 1):
+        parts = urlsplit(url)
+        if parts.scheme != "https":
+            raise UnsafeURLError("only https URLs are allowed")
+        if parts.username or parts.password:
+            raise UnsafeURLError("credentials in URL are not allowed")
+        host = (parts.hostname or "").lower().rstrip(".")
+        if not host:
+            raise UnsafeURLError("URL has no host")
+        if allowed_hosts is not None and not _host_allowed(host, allowed_hosts):
+            raise UnsafeURLError(f"host '{host}' is not in the download allowlist")
+        port = parts.port or 443
+        if port != 443:
+            raise UnsafeURLError("only port 443 is allowed")
+        ip = await _resolve_public_ip(host, port)
+        ip_netloc = f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
+        target = urlunsplit(("https", ip_netloc, parts.path or "/", parts.query, ""))
+
+        try:
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as c:
+                async with c.stream(
+                    "GET", target,
+                    headers={"Host": host},
+                    extensions={"sni_hostname": host},
+                ) as r:
+                    if r.is_redirect:
+                        location = r.headers.get("location")
+                        if not location:
+                            raise UnsafeURLError("redirect without Location header")
+                        url = urljoin(url, location)
+                        continue
+                    r.raise_for_status()
+                    declared = r.headers.get("content-length")
+                    if declared and declared.isdigit() and int(declared) > max_bytes:
+                        raise UnsafeURLError(f"response exceeds {max_bytes} bytes")
+                    buf = bytearray()
+                    async for chunk in r.aiter_bytes():
+                        buf.extend(chunk)
+                        if len(buf) > max_bytes:
+                            raise UnsafeURLError(f"response exceeds {max_bytes} bytes")
+                    if return_headers:
+                        return bytes(buf), r.headers
+                    return bytes(buf)
+        except UnsafeURLError:
+            raise
+        except httpx.HTTPError as e:
+            # httpx exceptions embed the full request URL, including signed query
+            # credentials. Re-raise a credential-free error and keep the cause local.
+            raise UnsafeURLError(f"download failed: {type(e).__name__}") from e
+    raise UnsafeURLError("too many redirects")
+
+
+@mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
+async def ingest_url(url: str, folder: str = "sources", name: str = "", title: str = "", max_chars: int = 40000) -> str:
+    """Fetch a web page and file it into the wiki as a cited source page.
+
+    Args:
+        url:    https URL to fetch (public internet only — the fetch is pinned
+                to a vetted public IP; private/loopback addresses are refused).
+        folder: wiki folder for the new page (default 'sources').
+        name:   kebab-case page stem; derived from the page title when empty.
+        title:  page title; extracted from the HTML <title> when empty.
+        max_chars: cap on stored markdown length (default 40000).
+
+    HTML is converted to markdown; plain text/markdown is stored as-is. The
+    source URL and fetch date are recorded for traceability.
+    Reference-inspired: the official fetch reference server retrieves URL
+    content — this closes the loop by filing it into the knowledge base.
+    """
+    if get_writer is None:
+        return "Error: write tools not available (writer module missing)."
+    try:
+        writer = get_writer()
+    except GitHubWriteError as e:
+        return f"Error: {e}"
+
+    url = (url or "").strip()
+    if not url:
+        return "Error: url is required."
+    if not url.startswith("https://"):
+        return "Error: only https URLs can be ingested."
+
+    folder = folder.strip().strip("/") or "sources"
+    err = _validate_folder_path(folder)
+    if err:
+        return f"Error: {err}"
+
+    try:
+        raw, headers = await _safe_fetch(url, None, max_bytes=4 * 1024 * 1024, timeout=45, return_headers=True)
+    except UnsafeURLError as e:
+        return f"Error: {e}"
+
+    ctype = (headers.get("content-type") or "").lower()
+    charset = "utf-8"
+    if "charset=" in ctype:
+        charset = ctype.split("charset=", 1)[1].split(";")[0].strip() or "utf-8"
+    try:
+        text = raw.decode(charset, errors="replace")
+    except (LookupError, ValueError):
+        text = raw.decode("utf-8", errors="replace")
+
+    page_title = title.strip()
+    if "html" in ctype or (not ctype and text.lstrip()[:15].lower().startswith(("<!doctype", "<html"))):
+        import html2text as _h2t
+        if not page_title:
+            m = re.search(r"<title[^>]*>(.*?)</title>", text, re.IGNORECASE | re.DOTALL)
+            if m:
+                page_title = re.sub(r"\s+", " ", m.group(1)).strip()[:120]
+        conv = _h2t.HTML2Text()
+        conv.ignore_images = True
+        conv.body_width = 0
+        markdown = conv.handle(text)
+    elif "text" in ctype or "markdown" in ctype or not ctype:
+        markdown = text
+    else:
+        return f"Error: unsupported content-type `{ctype.split(';')[0]}` — only HTML and text can be ingested."
+
+    if not page_title:
+        m = re.search(r"^#\s+(.+)$", markdown, re.MULTILINE)
+        page_title = (m.group(1).strip()[:120] if m else (urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1].replace("-", " ").replace("_", " ").title() or urlsplit(url).netloc))
+
+    stem = name.strip().strip("/").removesuffix(".md")
+    if not stem:
+        stem = re.sub(r"[^a-z0-9]+", "-", page_title.lower()).strip("-")[:60] or "ingested-page"
+    err = _validate_page_name(stem)
+    if err:
+        return f"Error: derived page name `{stem}` is invalid ({err}) — pass an explicit name."
+
+    markdown = markdown.strip()
+    if len(markdown) > max_chars:
+        markdown = markdown[:max_chars] + "\n\n*[truncated at ingestion — see the source URL for the full text]*"
+    if not markdown:
+        return "Error: the page contained no extractable content."
+
+    engine = _get_engine()
+    if engine.get_page(f"{folder}/{stem}") or engine.get_page(stem):
+        return f"Error: `{folder}/{stem}` already exists — use update_page/edit_lines to amend it, or choose another name."
+
+    from datetime import date as _date
+    body = f"> Source: <{url}> — ingested {_date.today().isoformat()}\n\n" + markdown
+    tags = ["ingested", "source"]
+
+    try:
+        result = await writer.create_wiki_page(
+            folder=folder,
+            name=stem,
+            content=body,
+            title=page_title,
+            tags=tags,
+        )
+    except GitHubWriteError as e:
+        return f"Error: {e}"
+
+    from writer import _build_page, extract_page_meta
+    pmeta = extract_page_meta(body)
+    full_content = _build_page(body, page_title, tags)
+    _write_local_copy(folder, stem, full_content)
+    new_path = WIKI_DIR / folder / f"{stem}.md"
+    all_tags = list(dict.fromkeys(tags + pmeta.get("hashtag_tags", [])))[:12]
+    page = WikiPage(
+        path=new_path,
+        stem=stem,
+        folder=folder,
+        title=page_title,
+        aliases=[],
+        tags=all_tags,
+        content=full_content,
+        body=body,
+        size=len(full_content),
+        frontmatter={
+            "title": page_title,
+            "tags": all_tags,
+            "word_count": str(pmeta["word_count"]),
+            "char_count": str(pmeta["char_count"]),
+            "heading_count": str(pmeta["heading_count"]),
+        },
+        wikilinks=pmeta["wikilinks"],
+    )
+    _index_page_in_engine(engine, page)
+
+    commit_url = result.get("commit", {}).get("html_url", "") if isinstance(result, dict) else ""
+    return f"Ingested `wiki/{folder}/{stem}.md` — **{page_title}** ({len(markdown)} chars).\n{commit_url}".strip()
+
 
 @mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True))
 async def create_page(
