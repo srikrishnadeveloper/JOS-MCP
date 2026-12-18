@@ -1058,6 +1058,49 @@ Body text
     test("summary refreshes on write", 'data["summary"] = meta["summary"]' in src_u)
 
 
+
+    print("\n46. Atomic fast-forward retry")
+    class FFClient:
+        is_closed = False
+        def __init__(self):
+            self.patch_calls = 0
+        async def get(self, url, **kw):
+            class R:
+                status_code = 200
+                def json(self):
+                    if "commits/" in url and "git/commits" not in url:
+                        return {"sha": "tip1", "commit": {"tree": {"sha": "tree1"}}}
+                    return {"tree": [{"type": "blob", "path": "wiki/f/a.md", "sha": "b1", "mode": "100644"}], "truncated": False}
+            return R()
+        async def post(self, url, json=None, **kw):
+            class R:
+                status_code = 201
+                def json(self):
+                    return {"sha": "newsha"}
+            return R()
+        async def patch(self, url, json=None, **kw):
+            self.patch_calls += 1
+            class R:
+                def __init__(self, code, text=""):
+                    self.status_code = code
+                    self.text = text
+                def json(self):
+                    return {}
+            if self.patch_calls == 1:
+                return R(422, '{"message":"Update is not a fast forward"}')
+            return R(200)
+    async def _ff_run():
+        wr_ff = writer_mod.GitHubWriter("tok", "owner/repo")
+        fc = FFClient()
+        wr_ff._client = fc
+        wr_ff._client_loop = asyncio.get_running_loop()
+        moved = await wr_ff.rename_wiki_folder_atomic("f", "g")
+        return fc, moved
+    fc, moved_ff = asyncio.run(_ff_run())
+    test("fast-forward retried exactly once", fc.patch_calls == 2)
+    test("rename completes after retry", len(moved_ff) == 1)
+
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0

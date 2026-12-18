@@ -425,6 +425,7 @@ class GitHubWriter:
         old_folder: str,
         new_folder: str,
         reason: str = "",
+        _attempt: int = 1,
     ) -> list[tuple[str, str]]:
         """Move all files from wiki/<old>/ to wiki/<new>/ in a single atomic commit."""
         old_folder = old_folder.strip("/ ")
@@ -521,6 +522,14 @@ class GitHubWriter:
             timeout=20,
         )
         if r.status_code >= 400:
+            # Fast-forward rejection means a concurrent committer advanced the
+            # branch between our tip read and this PATCH — the wiki repo is
+            # shared (notion sync, manual edits, other clients), so this is a
+            # normal race, not a real failure. Re-run the whole read-build-patch
+            # sequence against the fresh tip; orphaned trees/commits are GC'd.
+            if r.status_code == 422 and "fast forward" in r.text.lower() and _attempt < 3:
+                log.info("rename conflict — retrying against fresh branch tip (attempt %d)", _attempt + 1)
+                return await self.rename_wiki_folder_atomic(old_folder, new_folder, reason, _attempt + 1)
             raise _github_api_error("PATCH", f"git/refs/heads/{self.branch}", r)
         return moved
 
@@ -633,9 +642,19 @@ class GitHubWriter:
             timeout=20,
         )
         if r.status_code >= 400:
+            # Unlike the folder operations this one must NOT silently retry:
+            # the link-rewrite content was computed from pages as they were, and
+            # a concurrent committer may have touched those same linker pages —
+            # retrying would clobber their edits. Surface a retryable conflict;
+            # the caller re-reads everything and rebuilds the rewrites fresh.
+            if r.status_code == 422 and "fast forward" in r.text.lower():
+                raise GitHubWriteError(
+                    "write conflict: another commit landed during the rename — "
+                    "nothing was mutated; retry the operation to rebuild against the fresh state"
+                )
             raise _github_api_error("PATCH", f"git/refs/heads/{self.branch}", r)
 
-    async def delete_wiki_folder_atomic(self, folder: str, reason: str) -> list[str]:
+    async def delete_wiki_folder_atomic(self, folder: str, reason: str, _attempt: int = 1) -> list[str]:
         """Delete every file under wiki/<folder>/ in ONE atomic commit.
 
         Same split-state hazard as rename: the contents-API loop deleted files
@@ -718,6 +737,9 @@ class GitHubWriter:
             timeout=20,
         )
         if r.status_code >= 400:
+            if r.status_code == 422 and "fast forward" in r.text.lower() and _attempt < 3:
+                log.info("delete conflict — retrying against fresh branch tip (attempt %d)", _attempt + 1)
+                return await self.delete_wiki_folder_atomic(folder, reason, _attempt + 1)
             raise _github_api_error("PATCH", f"git/refs/heads/{self.branch}", r)
         return [e["path"] for e in victims]
 
