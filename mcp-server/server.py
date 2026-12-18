@@ -281,7 +281,7 @@ elif _demo_fingerprint(WIKI_DIR):
     _WIKI_SOURCE = "demo"
     logging.getLogger("wiki-brain").warning(
         "[wiki] serving the DEMO vault (fictional Alex Dev) — set GITHUB_TOKEN+GITHUB_REPO "
-        "with GITHUB_TOKEN+GITHUB_REPO to serve the real vault, or WIKI_BRAIN_DIR for a local one"
+        "to serve the real vault (hydration is automatic), or WIKI_BRAIN_DIR for a local one"
     )
 elif os.environ.get("WIKI_BRAIN_DIR"):
     _WIKI_SOURCE = "custom"
@@ -1154,9 +1154,11 @@ mcp_server = FastMCP(
         "'remember this in my wiki', 'save this'. Use create_folder for a new "
         "empty directory (optional index page), create_page for new documents, "
         "update_page to replace content, append_to_page to add sections, "
-        "delete_page / delete_folder to remove, rename_page / rename_folder to "
-        "reorganize, replace_section to rewrite one headed section in place, "
-        "remove_lines to delete an exact block. "
+        "delete_page / delete_folder to remove, rename_page / rename_folder / "
+        "move_page to reorganize, replace_section to rewrite one headed section "
+        "in place, remove_lines to delete an exact block, write_pages to apply "
+        "many create/update/delete operations in ONE atomic commit — prefer it "
+        "for ingests and reorganizations that touch several pages. "
         "Prefer append_to_page, replace_section, or remove_lines over update_page for small "
         "edits — full replacement risks losing content you haven't read. "
         "Writes commit to GitHub; changes are visible via search/read."
