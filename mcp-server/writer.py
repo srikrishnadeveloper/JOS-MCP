@@ -403,6 +403,117 @@ class GitHubWriter:
             moved.append((old_path, new_path))
         return moved
 
+    # ------------------------------------------------------------------
+    # Atomic folder rename via the GitHub git-data API.
+    #
+    # The contents-API loop above moves files one at a time: a network failure
+    # or rate limit mid-loop leaves the folder SPLIT across two locations —
+    # some pages moved, some not — and the caller cannot tell which. The git
+    # data API moves every file in ONE commit: blob SHAs are reused (no content
+    # refetching, 4 API calls total regardless of file count), and the branch
+    # ref only advances after the new tree and commit exist, so a failure at
+    # any step leaves the repo exactly as it was.
+    # ------------------------------------------------------------------
+
+    async def rename_wiki_folder_atomic(
+        self,
+        old_folder: str,
+        new_folder: str,
+        reason: str = "",
+    ) -> list[tuple[str, str]]:
+        """Move all files from wiki/<old>/ to wiki/<new>/ in a single atomic commit."""
+        old_folder = old_folder.strip("/ ")
+        new_folder = new_folder.strip("/ ")
+        old_base = f"wiki/{old_folder}"
+        new_base = f"wiki/{new_folder}"
+        client = await self._http_client()
+
+        # 1. branch tip commit + its tree
+        r = await client.get(f"{self.base}/commits/{self.branch}", headers=self.headers, timeout=20)
+        if r.status_code >= 400:
+            raise _github_api_error("GET", f"commits/{self.branch}", r)
+        tip = r.json()
+        tip_sha = tip["sha"]
+        tree_sha = tip["commit"]["tree"]["sha"]
+
+        # 2. full recursive tree — blob SHAs let us move files without refetching content
+        r = await client.get(
+            f"{self.base}/git/trees/{tree_sha}",
+            params={"recursive": "1"},
+            headers=self.headers,
+            timeout=30,
+        )
+        if r.status_code >= 400:
+            raise _github_api_error("GET", f"git/trees/{tree_sha}", r)
+        tree_data = r.json()
+        if tree_data.get("truncated"):
+            raise GitHubWriteError("Repository tree too large for atomic rename (GitHub truncated the listing)")
+
+        entries = tree_data.get("tree", [])
+        old_prefix = old_base + "/"
+        moving = [e for e in entries if e.get("type") == "blob" and e.get("path", "").startswith(old_prefix)]
+        if not moving:
+            raise GitHubWriteError(f"Source folder not found: {old_folder}")
+        new_prefix = new_base + "/"
+        if any(e.get("path", "").startswith(new_prefix) or e.get("path") == new_base for e in entries):
+            raise GitHubWriteError(f"Destination folder already exists: {new_folder}/")
+
+        # 3. build the move: new paths referencing the same blobs + null-sha deletions
+        tree_entries: list[dict] = []
+        moved: list[tuple[str, str]] = []
+        for entry in moving:
+            rel = entry["path"][len(old_prefix):]
+            new_path = f"{new_base}/{rel}"
+            tree_entries.append({
+                "path": new_path,
+                "mode": entry.get("mode", "100644"),
+                "type": "blob",
+                "sha": entry["sha"],
+            })
+            tree_entries.append({
+                "path": entry["path"],
+                "mode": entry.get("mode", "100644"),
+                "type": "blob",
+                "sha": None,  # deletion
+            })
+            moved.append((entry["path"], new_path))
+
+        r = await client.post(
+            f"{self.base}/git/trees",
+            json={"base_tree": tree_sha, "tree": tree_entries},
+            headers=self.headers,
+            timeout=30,
+        )
+        if r.status_code >= 400:
+            raise _github_api_error("POST", "git/trees", r)
+        new_tree_sha = r.json()["sha"]
+
+        # 4. commit on top of the branch tip
+        msg = f"wiki: rename folder {old_folder} → {new_folder}"
+        if reason:
+            msg += f" — {reason[:120]}"
+        r = await client.post(
+            f"{self.base}/git/commits",
+            json={"message": msg, "tree": new_tree_sha, "parents": [tip_sha]},
+            headers=self.headers,
+            timeout=20,
+        )
+        if r.status_code >= 400:
+            raise _github_api_error("POST", "git/commits", r)
+        new_commit_sha = r.json()["sha"]
+
+        # 5. advance the branch ref — the only mutation visible to the world.
+        #    Everything before this step is garbage-collectible if we fail here.
+        r = await client.patch(
+            f"{self.base}/git/refs/heads/{self.branch}",
+            json={"sha": new_commit_sha},
+            headers=self.headers,
+            timeout=20,
+        )
+        if r.status_code >= 400:
+            raise _github_api_error("PATCH", f"git/refs/heads/{self.branch}", r)
+        return moved
+
 
 # ------------------------------------------------------------------------
 # Frontmatter builders — auto-inject title, tags, timestamps, body metrics

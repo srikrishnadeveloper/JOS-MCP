@@ -1670,7 +1670,9 @@ async def rename_folder(old_folder: str, new_folder: str, reason: str = "") -> s
         return f"Error: source folder not found: {old_folder}"
 
     try:
-        moved = await writer.rename_wiki_folder(old_folder, new_folder, reason=reason)
+        # Atomic rename: one commit moves everything — a mid-loop network
+        # failure can never leave the folder split across two locations.
+        moved = await writer.rename_wiki_folder_atomic(old_folder, new_folder, reason=reason)
     except GitHubWriteError as e:
         return f"Error: {e}"
 

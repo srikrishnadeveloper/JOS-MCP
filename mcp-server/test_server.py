@@ -547,6 +547,80 @@ Body text
     test("report passes through redaction boundary", isinstance(report, str) and len(report) < 12000)
 
 
+    print("\n23. Atomic folder rename (git-data API)")
+    import writer as wmod
+
+    class _FakeResp:
+        def __init__(self, status, data):
+            self.status_code = status
+            self._data = data
+            self.text = str(data)
+        def json(self):
+            return self._data
+
+    class _FakeClient:
+        def __init__(self, fail_fragment=None, dest_exists=False):
+            self.calls = []
+            self.fail = fail_fragment
+            self.dest_exists = dest_exists
+        async def get(self, url, **kw):
+            if "commits/main" in url:
+                return _FakeResp(200, {"sha": "tip", "commit": {"tree": {"sha": "tr"}}})
+            if "git/trees/tr" in url:
+                tree = [{"path": "wiki/old/a.md", "mode": "100644", "type": "blob", "sha": "bA"}]
+                if self.dest_exists:
+                    tree.append({"path": "wiki/new/x.md", "mode": "100644", "type": "blob", "sha": "bX"})
+                return _FakeResp(200, {"tree": tree})
+            return _FakeResp(404, {})
+        async def post(self, url, json=None, **kw):
+            self.calls.append(("POST", url, json))
+            if self.fail and self.fail in url:
+                return _FakeResp(500, {})
+            if "git/trees" in url:
+                return _FakeResp(200, {"sha": "nt"})
+            if "git/commits" in url:
+                return _FakeResp(200, {"sha": "nc"})
+            return _FakeResp(404, {})
+        async def patch(self, url, json=None, **kw):
+            self.calls.append(("PATCH", url, json))
+            return _FakeResp(200, {})
+
+    def _writer_with(fake):
+        wr = wmod.GitHubWriter("t", "o/r")
+        async def hc():
+            return fake
+        wr._http_client = hc
+        return wr
+
+    fk = _FakeClient()
+    wr = _writer_with(fk)
+    moved = asyncio.run(wr.rename_wiki_folder_atomic("old", "new"))
+    tree_post = [c for c in fk.calls if c[0] == "POST" and "git/trees" in c[1]][0]
+    entries = tree_post[2]["tree"]
+    test("rename moves files", moved == [("wiki/old/a.md", "wiki/new/a.md")])
+    test("blobs reused not refetched", any(e["path"] == "wiki/new/a.md" and e["sha"] == "bA" for e in entries))
+    test("old paths deleted via null sha", any(e["path"] == "wiki/old/a.md" and e["sha"] is None for e in entries))
+    test("ref update is the final call", fk.calls[-1][0] == "PATCH")
+
+    fk2 = _FakeClient(fail_fragment="git/commits")
+    wr2 = _writer_with(fk2)
+    try:
+        asyncio.run(wr2.rename_wiki_folder_atomic("old", "new"))
+        test("commit failure raises", False)
+    except wmod.GitHubWriteError:
+        test("commit failure raises", True)
+    test("failed rename never touches the ref", not any(c[0] == "PATCH" for c in fk2.calls))
+
+    fk3 = _FakeClient(dest_exists=True)
+    wr3 = _writer_with(fk3)
+    try:
+        asyncio.run(wr3.rename_wiki_folder_atomic("old", "new"))
+        test("dest-exists refused", False)
+    except wmod.GitHubWriteError:
+        test("dest-exists refused", True)
+    test("dest-exists refusal precedes any mutation", not any(c[0] in ("POST", "PATCH") for c in fk3.calls))
+
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0
