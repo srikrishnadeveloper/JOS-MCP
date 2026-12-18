@@ -1183,6 +1183,76 @@ def get_backlinks(name: str) -> dict[str, Any]:
     structured_output=True,
     annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
 )
+def suggest_links(name: str, limit: int = 10) -> dict[str, Any]:
+    """Find pages this page mentions in prose but never wikilinks.
+
+    The knowledge graph only compounds when mentions are LINKED. A page that
+    discusses 'Device Setup' in plain text without [[Device Setup]] is a dead
+    end for navigation. This scans the page body for other pages' titles and
+    aliases appearing unlinked.
+
+    Args:
+        name:  page identifier (stem, title, or alias)
+        limit: maximum suggestions returned (1..50)
+    """
+    limit = max(1, min(50, limit))
+    engine = _get_engine()
+    engine._prune_deleted_pages()
+    engine._refresh_external_changes()
+
+    page = engine.get_page(name)
+    if not page:
+        return {"suggestions": [], "summary": f"Page `{name}` not found."}
+
+    existing = {t.strip().lower() for t in page.wikilinks}
+    # strip fenced code — mentions inside examples aren't prose
+    body_lines, in_fence, fence_marker = [], False, ""
+    for line in page.body.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            marker = stripped[:3]
+            if not in_fence:
+                in_fence, fence_marker = True, marker
+            elif marker == fence_marker:
+                in_fence = False
+            continue
+        if not in_fence:
+            body_lines.append(line)
+    # remove existing wikilinks so a linked mention doesn't count
+    prose = _WIKILINK_RE.sub(" ", "\n".join(body_lines)).lower()
+
+    suggestions = []
+    for stem, other in engine.pages.items():
+        if other is page or sanitize.is_private(other):
+            continue
+        names = {other.title.lower(), other.stem.lower().replace("-", " ")}
+        names |= {str(a).strip().lower() for a in other.aliases}
+        for candidate in names:
+            if len(candidate) < 4:
+                continue
+            if candidate in existing:
+                break
+            if candidate in prose:
+                suggestions.append({
+                    "target": other.stem if other.folder == "root" else f"{other.folder}/{other.stem}",
+                    "title": other.title,
+                    "matched": candidate,
+                })
+                break
+        if len(suggestions) >= limit:
+            break
+
+    summary = (
+        f"{len(suggestions)} unlinked mention(s) in `{page.stem}` — linking them strengthens the graph."
+        if suggestions else f"No unlinked mentions found in `{page.stem}`."
+    )
+    return {"page": page.stem, "suggestions": suggestions, "summary": summary}
+
+
+@mcp_server.tool(
+    structured_output=True,
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+)
 def list_tags() -> dict[str, Any]:
     """List every tag in the wiki with page counts, most-used first.
 
