@@ -80,6 +80,8 @@ async def run():
             check("pages_by_tag works", len(t) > 10)
             t, _ = await call("suggest_links", {"name": "profile"})
             check("suggest_links works", len(t) > 10)
+            t, _ = await call("get_graph", {"focus": "profile"})
+            check("get_graph works", len(t) > 10)
             t, _ = await call("notion_sync_status", {})
             check("notion_sync_status responds", len(t) > 3)
 

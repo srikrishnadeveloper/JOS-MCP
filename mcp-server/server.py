@@ -1283,6 +1283,140 @@ def get_backlinks(name: str) -> dict[str, Any]:
     }
 
 
+def _resolve_link(engine: "WikiEngine", target: str) -> str | None:
+    """Resolve a [[wikilink]] target to a unique page key (case-insensitive, alias-aware)."""
+    if not target:
+        return None
+    key = target.lower().strip().strip("/").removesuffix(".md")
+    if key in engine.pages:
+        return key
+    stem_matches = engine.stem_keys(key)
+    if len(stem_matches) == 1:
+        return stem_matches[0]
+    if len(stem_matches) > 1:
+        return None
+    resolved = engine._resolve_name(key)
+    if resolved and resolved in engine.pages:
+        return resolved
+    for variant in (key.replace(" ", "-"), key.replace("-", " "), key.replace("_", "-")):
+        resolved = engine._resolve_name(variant)
+        if resolved and resolved in engine.pages:
+            return resolved
+    return None
+
+
+@mcp_server.tool(
+    structured_output=True,
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+)
+def get_graph(focus: str = "", depth: int = 2, max_nodes: int = 120) -> dict[str, Any]:
+    """Return the wiki knowledge graph — nodes (pages) and edges ([[wikilinks]]).
+
+    Args:
+        focus:     Optional page stem / alias to center the graph on. Empty = full graph.
+        depth:     BFS hop count from focus (default 2). Ignored when focus is empty.
+        max_nodes: Cap on number of nodes returned. Most-connected nodes win.
+
+    Returns a dict with `nodes`, `links`, `focus`, `folders` — consumed by the graph widget.
+    """
+    engine = _get_engine()
+    max_nodes = max(10, min(max_nodes, 300))
+
+    # Build raw adjacency (stem -> set of connected stems)
+    adj: dict[str, set] = defaultdict(set)
+    for stem, page in engine.pages.items():
+        if sanitize.is_private(page):
+            continue
+        for target in page.wikilinks:
+            tgt = _resolve_link(engine, target)
+            if tgt and tgt != stem and not sanitize.is_private(engine.pages[tgt]):
+                adj[stem].add(tgt)
+                adj[tgt].add(stem)
+
+    # Pick the subset of nodes to include
+    if focus:
+        start = _resolve_link(engine, focus)
+        if start is None:
+            return {
+                "focus":    focus,
+                "nodes":    [],
+                "links":    [],
+                "folders":  {},
+                "summary":  f"No page found for `{focus}`.",
+            }
+        # BFS out to `depth` hops
+        included: set = {start}
+        frontier = {start}
+        for _ in range(max(0, depth)):
+            nxt = set()
+            for s in frontier:
+                nxt.update(adj.get(s, set()))
+            frontier = nxt - included
+            included.update(frontier)
+            if not frontier:
+                break
+        # Trim to max_nodes by degree, keeping start
+        if len(included) > max_nodes:
+            ordered = sorted(included, key=lambda s: (0 if s == start else 1, -len(adj.get(s, set())), s))
+            included = set(ordered[:max_nodes])
+        focus_stem = start
+    else:
+        # No focus: take the top N most-connected public pages
+        ranked = sorted(
+            (s for s in engine.pages if not sanitize.is_private(engine.pages[s])),
+            key=lambda s: -len(adj.get(s, set())),
+        )
+        included = set(ranked[:max_nodes])
+        focus_stem = ""
+
+    # Build node + edge lists
+    nodes = []
+    for stem in sorted(included):
+        page = engine.pages[stem]
+        deg = sum(1 for t in adj.get(stem, set()) if t in included)
+        nodes.append({
+            "id":     stem,
+            "label":  page.title,
+            "folder": page.folder,
+            "degree": deg,
+            "tags":   list(page.tags[:4]),
+            "size_kb": round(page.size / 1024, 1),
+        })
+
+    seen_pairs: set = set()
+    links = []
+    for stem in included:
+        for tgt in adj.get(stem, set()):
+            if tgt not in included:
+                continue
+            key = tuple(sorted([stem, tgt]))
+            if key in seen_pairs:
+                continue
+            seen_pairs.add(key)
+            links.append({"source": key[0], "target": key[1], "strength": 1})
+
+    folders: dict[str, int] = defaultdict(int)
+    for n in nodes:
+        folders[n["folder"]] += 1
+
+    if focus_stem:
+        summary = (
+            f"Graph around **{focus_stem}** — {len(nodes)} nodes, "
+            f"{len(links)} edges, depth {depth}."
+        )
+    else:
+        summary = f"Full graph — top {len(nodes)} connected pages, {len(links)} edges."
+
+    return {
+        "focus":   focus_stem,
+        "nodes":   nodes,
+        "links":   links,
+        "folders": dict(folders),
+        "summary": summary,
+    }
+
+
+
 @mcp_server.tool(
     structured_output=True,
     annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
