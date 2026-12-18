@@ -858,14 +858,18 @@ mcp_server = FastMCP(
         "You have access to the user's personal markdown wiki via Wiki Brain.\n\n"
         "READ the wiki using: search to find relevant pages, then fetch (by the "
         "id returned from search) to read a page's full markdown content. Other "
-        "read tools: read_page, get_status, list_pages, list_folders, get_people, "
-        "get_stats.\n\n"
+        "read tools: read_page (single page), read_pages (batch up to 10 pages in "
+        "one call — use when you need several pages), get_backlinks (what links to "
+        "a page), get_status, list_pages, list_folders, get_people, get_stats.\n\n"
         "WRITE to the wiki when the user says things like 'add this', 'update', "
         "'remember this in my wiki', 'save this'. Use create_folder for a new "
         "empty directory (optional index page), create_page for new documents, "
         "update_page to replace content, append_to_page to add sections, "
         "delete_page / delete_folder to remove, rename_page / rename_folder to "
-        "reorganize. Writes commit to GitHub; changes are visible via search/read."
+        "reorganize, replace_section to rewrite one headed section in place. "
+        "Prefer append_to_page or replace_section over update_page for small "
+        "edits — full replacement risks losing content you haven't read. "
+        "Writes commit to GitHub; changes are visible via search/read."
     ),
 )
 
