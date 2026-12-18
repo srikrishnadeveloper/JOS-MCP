@@ -51,7 +51,7 @@ def check(name, cond, detail=""):
     if cond: PASS += 1; print(f"  OK  {name}")
     else: FAIL += 1; print(f"  FAIL {name} {detail}")
 
-probe_stem = f"probe-roundtrip-{int(time.time())}"
+probe_stem = f"mprobe-roundtrip-{int(time.time())}"  # leading-m stem doubles as the strip(" /.md") charset-bug regression pin
 probe_rel = f"probe-rt/{probe_stem}"
 MARK1 = "ROUNDTRIPMARKER-ALPHA"
 MARK2 = "ROUNDTRIPMARKER-BRAVO"

@@ -352,7 +352,11 @@ class GitHubWriter:
     ) -> dict:
         """Create a new wiki page under wiki/<folder>/<name>.md with optional frontmatter."""
         folder = folder.strip("/ ")
-        name = name.strip(" /.md")
+        # strip(" /.md") would strip a CHARACTER SET, not the suffix — it turned
+        # "mahesh" into "ahesh" and "dravid" into "ravi" (the born-wrong ravi.md
+        # artifact was exactly this bug). Strip whitespace/slashes first, then
+        # the literal extension.
+        name = name.strip(" /").removesuffix(".md")
         if not name or "/" in name or "\\" in name or ".." in folder.split("/") + [name]:
             raise GitHubWriteError(f"Invalid page path: {folder}/{name}")
         # Root-level pages live at wiki/<name>.md — a naive f-string renders an

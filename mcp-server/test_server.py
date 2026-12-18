@@ -1167,6 +1167,12 @@ Body text
     print("\n50. Writer regression pins (2026-12-18 fixes)")
     import writer as _w
 
+    # 50z. charset-strip regression — strip(" /.md") turned mahesh→ahesh,
+    # dravid→ravi, silently corrupting filenames on create (two real vault artifacts)
+    import pathlib as _pl
+    _wsrc = _pl.Path(__file__).parent.joinpath("writer.py").read_text()
+    test("writer free of charset-strip bug", 'name = name.strip(" /.md")' not in _wsrc, "mangles leading m/d stems")
+
     # 50a. created pages carry schema-convention date fields (caught by live probe:
     #      create regenerated frontmatter wholesale and dropped created/updated)
     _page = _w._build_page("Body text for the schema pin with enough words.", "T", ["x"])
