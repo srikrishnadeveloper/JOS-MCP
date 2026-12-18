@@ -1131,6 +1131,28 @@ Body text
     test("prompts reference only real tools", not _missing_refs,
          f"missing: {sorted(set(_missing_refs))}" if _missing_refs else "all references valid")
 
+    # -- 49. Search quality eval: query -> expected top hit (precision@1) --
+    print("\n49. Search quality eval")
+    _eval_cases = [
+        ("python", "topics/python"),
+        ("mongodb", "topics/mongodb"),
+        ("task tracker", "projects/task-tracker"),
+        ("jordan", "people/jordan-friend"),
+        ("preferences", "personal/preferences"),
+        ("running python code", "topics/python"),      # inflection + multiword
+        ("tracking my tasks", "projects/task-tracker"), # inflection
+        ("database", "topics/mongodb"),
+    ]
+    _eval_pass = 0
+    for _q, _expected in _eval_cases:
+        _res = engine.search(_q, limit=1)
+        _top = _res[0]["page"] if _res else None
+        if _top == _expected:
+            _eval_pass += 1
+        else:
+            print(f"    eval miss: {_q!r} -> {_top} (expected {_expected})")
+    test("search precision@1 eval", _eval_pass == len(_eval_cases), f"{_eval_pass}/{len(_eval_cases)} correct")
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0
