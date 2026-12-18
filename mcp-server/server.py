@@ -32,6 +32,7 @@ import json
 import logging
 import os
 import math
+import regex as unicode_regex
 import re
 import shutil
 import subprocess
@@ -352,26 +353,20 @@ SEARCH_EXCERPT_LEN = 300
 _WIKILINK_RE = re.compile(r"\[\[([^\]\|#]+?)(?:\#[^\]\|]+)?(?:\|[^\]]+)?\]\]")
 
 
+_WORD_TOKEN_RE = unicode_regex.compile(r"[\p{L}\p{N}\p{M}\u200c\u200d]+")
+
+
 def _word_tokens(text: str) -> list[str]:
     """Unicode-aware alphanumeric word tokens, including combining marks.
 
-    ASCII-only regex tokenization makes Tamil and many other real-world wiki
-    languages invisible to search. Unicode letters/numbers plus combining marks
-    form tokens here; underscores and punctuation remain separators.
+    The Unicode-property regex runs in C, preserving indexing speed while
+    keeping Tamil letters/combining marks, Indic join controls, accented Latin
+    text, and other multilingual writing searchable. Underscores and punctuation
+    remain separators.
     """
-    tokens: list[str] = []
-    current: list[str] = []
-    for ch in text.casefold():
-        category = unicodedata.category(ch)
-        if category[0] in ("L", "N", "M"):
-            current.append(ch)
-        elif current:
-            if len(current) >= 2:
-                tokens.append("".join(current))
-            current = []
-    if current and len(current) >= 2:
-        tokens.append("".join(current))
-    return tokens
+    if not text:
+        return []
+    return [token for token in _WORD_TOKEN_RE.findall(text.casefold()) if len(token) >= 2]
 
 
 def _extract_wikilinks(body: str) -> list[str]:
@@ -397,6 +392,17 @@ def _extract_wikilinks(body: str) -> list[str]:
         if not in_fence:
             out_lines.append(line)
     return [m.group(1).strip() for m in _WIKILINK_RE.finditer("\n".join(out_lines))]
+
+
+def _casefold_index(text: str) -> tuple[str, list[int]]:
+    """Casefolded text plus a folded-offset → original-offset map."""
+    folded_parts: list[str] = []
+    original_positions: list[int] = []
+    for idx, ch in enumerate(text or ""):
+        folded = ch.casefold()
+        folded_parts.append(folded)
+        original_positions.extend([idx] * len(folded))
+    return "".join(folded_parts), original_positions
 
 
 @dataclass
@@ -557,8 +563,8 @@ class WikiEngine:
             frontmatter=fm,
             wikilinks=wikilinks,
             mtime=file_mtime,
-            body_lower=body.lower(),
-            title_lower=title.lower(),
+            body_lower=body.casefold(),
+            title_lower=title.casefold(),
         )
         page_key = self.key_for(folder, f.stem)
         self.pages[page_key] = page
@@ -673,7 +679,7 @@ class WikiEngine:
     def search(self, query: str, folder: str = "", limit: int = 10) -> list[dict]:
         self._prune_deleted_pages()
         self._refresh_external_changes()
-        query_lower = query[:2048].lower().strip()
+        query_lower = query[:2048].casefold().strip()
         query_words = set(_word_tokens(query_lower))
         if len(query_words) > 64:
             return []
@@ -790,8 +796,8 @@ class WikiEngine:
         results = []
         for stem, score in ranked:
             page = self.pages[stem]
-            excerpt = self._excerpt(page.body, query_lower)
-            pos = self._match_pos(page.body, query_lower)
+            pos = self._match_pos(page.body, query_lower, folded_text=page.body_lower)
+            excerpt = self._excerpt(page.body, query_lower, match_pos=pos)
             results.append({
                 "page": stem,
                 "title": page.title,
@@ -804,77 +810,47 @@ class WikiEngine:
             })
         return results
 
-    @staticmethod
-    def _casefold_index(text: str) -> tuple[str, list[int]]:
-        """Casefolded text plus a folded-offset → original-offset map."""
-        folded_parts: list[str] = []
-        original_positions: list[int] = []
-        for idx, ch in enumerate(text):
-            folded = ch.casefold()
-            folded_parts.append(folded)
-            original_positions.extend([idx] * len(folded))
-        return "".join(folded_parts), original_positions
 
-    @classmethod
-    def _casefold_pos(cls, text: str, needle: str) -> int:
-        """Original-text offset of a Unicode-casefolded needle."""
-        if not needle:
-            return -1
-        folded_text, original_positions = cls._casefold_index(text)
-        folded_pos = folded_text.find(needle.casefold())
-        if folded_pos < 0 or folded_pos >= len(original_positions):
-            return -1
-        return original_positions[folded_pos]
 
-    def _match_pos(self, text: str, query: str) -> int:
-        """Char offset of the best match for query in text, or -1.
+    def _match_pos(self, text: str, query: str, folded_text: str | None = None) -> int:
+        """Original-text char offset of the best casefolded match, or -1.
 
-        Shared by excerpt extraction and search-result line numbers so the two
-        can never disagree about where the match is. The casefold index is built
-        once per page even when fallback words are tried: casefolding can change
-        string length (`ß` → `ss`), but repeated source scans should not make
-        excerpt extraction quadratic on large pages.
+        Unicode casefolding can change string length (for example ß → ss), so
+        positions found in folded text are mapped back before excerpting or
+        counting lines. Sharing this helper keeps excerpts and line numbers in
+        agreement.
         """
-        folded_text = text.casefold()
-        if len(folded_text) == len(text):
-            # casefolding is position-preserving for this text (no expanding
-            # chars like ß) — folded offsets ARE original offsets, and no
-            # per-char index is needed. This is the common case, and skipping
-            # the index keeps excerpt extraction linear-and-fast on large pages.
-            original_positions = None
-        else:
-            _ft, original_positions = self._casefold_index(text)
-
-        def pos_of(needle: str) -> int:
-            if not needle:
-                return -1
-            folded_pos = folded_text.find(needle.casefold())
-            if folded_pos < 0:
-                return -1
-            if original_positions is None:
-                return folded_pos
-            if folded_pos >= len(original_positions):
-                return -1
-            return original_positions[folded_pos]
-
-        pos = pos_of(query)
-        if pos == -1:
-            # Center on the RAREST query word present in the text — the first
-            # word is often a common term ("the", "my") whose position carries
-            # no information about why the page matched. Rarity approximates
-            # the IDF signal used in ranking.
-            words = [w for w in query.split() if len(w) >= 2]
+        if folded_text is None:
+            folded_text = text.casefold()
+        needle = (query or "").casefold()
+        folded_pos = folded_text.find(needle) if needle else -1
+        if folded_pos == -1:
+            words = [w for w in _word_tokens(query) if len(w) >= 2]
             def rarity(w: str) -> int:
                 return len(self.word_index.get(w, ()))
-            present = [w for w in words if pos_of(w) != -1]
+            present = [w for w in words if w in folded_text]
             for word in sorted(present, key=rarity):
-                pos = pos_of(word)
-                if pos != -1:
+                folded_pos = folded_text.find(word)
+                if folded_pos != -1:
                     break
-        return pos
+        if folded_pos == -1:
+            return -1
+        if len(folded_text) == len(text):
+            return min(folded_pos, len(text))
+        _folded, original_positions = _casefold_index(text)
+        if folded_pos >= len(original_positions):
+            return len(text)
+        return original_positions[folded_pos]
 
-    def _excerpt(self, text: str, query: str, length: int = SEARCH_EXCERPT_LEN) -> str:
-        pos = self._match_pos(text, query)
+    def _excerpt(
+        self,
+        text: str,
+        query: str,
+        length: int = SEARCH_EXCERPT_LEN,
+        folded_text: str | None = None,
+        match_pos: int | None = None,
+    ) -> str:
+        pos = self._match_pos(text, query, folded_text=folded_text) if match_pos is None else match_pos
         if pos == -1:
             return text[:length].strip() + ("..." if len(text) > length else "")
 
@@ -3101,8 +3077,8 @@ def _local_folder_exists(folder: str) -> bool:
 
 def _index_page_in_engine(engine: WikiEngine, page: WikiPage) -> None:
     """Add or replace a page in name_map + inverted word index (mirrors _load logic)."""
-    page.body_lower = page.body.lower()
-    page.title_lower = page.title.lower()
+    page.body_lower = page.body.casefold()
+    page.title_lower = page.title.casefold()
     page_key = WikiEngine.key_for(page.folder, page.stem)
     engine.pages[page_key] = page
 
@@ -4694,7 +4670,7 @@ async def rename_page(
             lp.content = rewritten
             fm_l, body_l = WikiEngine._parse_frontmatter(rewritten)
             lp.body = body_l
-            lp.body_lower = body_l.lower()
+            lp.body_lower = body_l.casefold()
             _write_local_copy(lp.folder, lp.stem, rewritten)
 
     _deindex_page_in_engine(engine, page)

@@ -7,3 +7,4 @@ typing-extensions==4.16.0  # TypedDict output contracts; required by Pydantic on
 html2text==2025.4.15
 trafilatura==2.4.0
 pypdf==7.4.1
+regex==2026.9.29
