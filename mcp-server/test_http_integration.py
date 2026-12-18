@@ -13,6 +13,13 @@ tmp = tempfile.mkdtemp()
 wiki_copy = os.path.join(tmp, "wiki")
 shutil.copytree(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "wiki"), wiki_copy)
 
+# inject private-gated probe pages — wire-level privacy verification below
+os.makedirs(os.path.join(wiki_copy, "secrets"), exist_ok=True)
+with open(os.path.join(wiki_copy, "secrets", "probe-secret.md"), "w") as f:
+    f.write("---\ntitle: Probe Secret\ntags: [secret]\n---\n\nXYZZYSECRETMARKER bank account 9999 xyzzy unique probe content.\n")
+with open(os.path.join(wiki_copy, "probe-tagged-private.md"), "w") as f:
+    f.write("---\ntitle: Tagged Private\ntags: [private]\n---\n\nXYZZYSECRETMARKER2 tagged private probe content unique string.\n")
+
 env = dict(os.environ)
 env["MCP_TRANSPORT"] = "streamable-http"
 env["MCP_API_KEY"] = "test-key-32-chars-minimum-length-xx"
@@ -78,6 +85,40 @@ async def run():
             check("list_tags works", len(t) > 10)
             t, _ = await call("pages_by_tag", {"tag": "demo"})
             check("pages_by_tag works", len(t) > 10)
+
+            # --- wire-level privacy: private-gated content must NEVER cross the wire ---
+            MARKERS = ["XYZZYSECRETMARKER", "xyzzy unique probe"]
+            leak_free = True
+            leak_detail = ""
+            for tool, args in [
+                ("search", {"query": "xyzzy"}),
+                ("search", {"query": "probe secret"}),
+                ("read_page", {"name": "probe-secret"}),
+                ("read_page", {"name": "probe-tagged-private"}),
+                ("read_pages", {"names": ["probe-secret", "profile"]}),
+                ("fetch", {"id": "secrets/probe-secret"}),
+                ("list_pages", {"folder": ""}),
+                ("list_pages", {"folder": "secrets"}),
+                ("pages_by_tag", {"tag": "secret"}),
+                ("pages_by_tag", {"tag": "private"}),
+                ("get_backlinks", {"name": "probe-secret"}),
+                ("get_graph", {"focus": "probe-secret", "depth": 2}),
+                ("suggest_links", {"name": "probe-secret"}),
+                ("recent_changes", {"days": 9999}),
+                ("list_tags", {}),
+            ]:
+                t, _ = await call(tool, args)
+                for marker in ("XYZZYSECRETMARKER", "xyzzy"):
+                    if marker in t:
+                        leak_free = False
+                        leak_detail = f"{tool} leaked via {marker}"
+                        break
+                if "probe-secret" in t and tool in ("list_pages", "recent_changes", "list_tags"):
+                    leak_free = False
+                    leak_detail = f"{tool} leaked the page NAME"
+                if leak_detail:
+                    break
+            check("privacy boundary holds over the wire (15 probe vectors)", leak_free, leak_detail)
             t, _ = await call("suggest_links", {"name": "profile"})
             check("suggest_links works", len(t) > 10)
             t, _ = await call("get_graph", {"focus": "profile"})
