@@ -155,10 +155,12 @@ python mcp-server/test_server.py
 | `list_folders` | `rename_page` |
 | `get_people` | `rename_folder` |
 | `get_stats` | `move_page` |
-| `list_tags` | |
+| `list_tags` | `write_pages` (atomic batch) |
 | `pages_by_tag` | |
 | `recent_changes` | |
 | `suggest_links` | |
+| `get_graph` | |
+| `open_questions` | |
 | `wiki_health_check` | |
 
 Resources: `wiki://index`, `wiki://status`, and `wiki://page/{name}` — any page
