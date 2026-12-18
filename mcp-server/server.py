@@ -1030,9 +1030,20 @@ def list_pages(folder: str = "") -> str:
         folder_list = ", ".join(f"`{f}` ({c})" for f, c in folders.items())
         return f"No pages in `{folder}`. Available folders: {folder_list}"
 
-    lines = [f"**{len(pages)} pages**" + (f" in `{folder}/`" if folder else "") + "\n"]
+    # Bounded listing (reference-server pattern): a large vault must not dump
+    # hundreds of entries into one response. Cap explicitly and say how to
+    # narrow — never silently partial.
+    LIST_CAP = 200
+    total = len(pages)
+    capped = total > LIST_CAP
+    shown = pages[:LIST_CAP] if capped else pages
+
+    header = f"**{total} pages**" + (f" in `{folder}/`" if folder else "")
+    if capped:
+        header += f" — showing first {LIST_CAP}; pass a `folder` to narrow"
+    lines = [header + "\n"]
     current_folder = ""
-    for p in pages:
+    for p in shown:
         if p["folder"] != current_folder:
             current_folder = p["folder"]
             lines.append(f"\n### {current_folder}/")
