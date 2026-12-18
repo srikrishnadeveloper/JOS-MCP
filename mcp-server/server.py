@@ -1232,7 +1232,7 @@ def suggest_links(name: str, limit: int = 10) -> dict[str, Any]:
                 continue
             if candidate in existing:
                 break
-            if candidate in prose:
+            if re.search(r"(?<![\w])" + re.escape(candidate) + r"(?![\w])", prose):
                 suggestions.append({
                     "target": other.stem if other.folder == "root" else f"{other.folder}/{other.stem}",
                     "title": other.title,
