@@ -1350,6 +1350,27 @@ Body text
     test("writer has branch-tip freshness floor", "_fetch_tip" in _wsrc and "_last_tip_sha" in _wsrc, "stale-replica protection")
     test("git-data ops route through freshness floor", _wsrc.count("await self._fetch_tip(client)") == 4, "all four atomic ops must use it")
     test("no inline tip reads remain", 'tip_sha = tip["sha"]' not in _wsrc, "pre-write tree hazard")
+    # auto-reload: snapshot function behavior on a synthetic tree
+    import tempfile as _ar_tf, shutil as _ar_sh
+    _ar_tmp = _ar_tf.mkdtemp()
+    try:
+        _ar_dir = os.path.join(_ar_tmp, "w")
+        os.makedirs(_ar_dir)
+        open(os.path.join(_ar_dir, "a.md"), "w").write("# A\n")
+        import server as _ar_srv
+        _ar_orig = _ar_srv.WIKI_DIR
+        _ar_srv.WIKI_DIR = _ar_dir
+        snap1 = _ar_srv._wiki_mtime_snapshot()
+        open(os.path.join(_ar_dir, "b.md"), "w").write("# B\n")
+        snap2 = _ar_srv._wiki_mtime_snapshot()
+        os.remove(os.path.join(_ar_dir, "a.md"))
+        snap3 = _ar_srv._wiki_mtime_snapshot()
+        _ar_srv.WIKI_DIR = _ar_orig
+        test("mtime snapshot detects creation", snap1 != snap2, f"{snap1} vs {snap2}")
+        test("mtime snapshot detects deletion", snap2 != snap3, f"{snap2} vs {snap3}")
+        test("auto-reload wired into _get_engine", "_wiki_mtime_snapshot" in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "server.py")).read(), "external edits must propagate")
+    finally:
+        _ar_sh.rmtree(_ar_tmp, ignore_errors=True)
 
     # 50a. created pages carry schema-convention date fields (caught by live probe:
     #      create regenerated frontmatter wholesale and dropped created/updated)

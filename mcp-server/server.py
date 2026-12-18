@@ -1318,11 +1318,52 @@ mcp_server = FastMCP(
 
 # Singleton — building the index scans every .md file; defer until first tool call.
 _engine: WikiEngine | None = None
+_mtime_snapshot: tuple[int, float] | None = None
+_last_mtime_scan: float = 0.0
+
+
+def _wiki_mtime_snapshot() -> tuple[int, float]:
+    """(page count, latest mtime) across the wiki — the cheap change detector."""
+    count = 0
+    latest = 0.0
+    for root, dirs, files in os.walk(WIKI_DIR):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d != "node_modules"]
+        for f in files:
+            if f.endswith(".md"):
+                count += 1
+                try:
+                    m = os.path.getmtime(os.path.join(root, f))
+                    if m > latest:
+                        latest = m
+                except OSError:
+                    pass
+    return count, latest
+
 
 def _get_engine() -> WikiEngine:
-    global _engine
+    global _engine, _mtime_snapshot, _last_mtime_scan
     if _engine is None:
         _engine = WikiEngine(WIKI_DIR)
+    # mtime auto-reload: edits made outside the server (Obsidian, a text editor,
+    # git pull) must reach the running server without a manual reload_wiki —
+    # otherwise the in-memory index silently serves pre-edit content for the
+    # whole session. Throttled to one filesystem scan per 3 seconds; a scan at
+    # vault scale is single-digit milliseconds. Server-initiated writes update
+    # memory and disk together, so a self-triggered reload is idempotent.
+    now = time.monotonic()
+    if now - _last_mtime_scan >= 3.0:
+        _last_mtime_scan = now
+        try:
+            snap = _wiki_mtime_snapshot()
+        except OSError:
+            snap = None
+        if snap is not None:
+            if _mtime_snapshot is None:
+                _mtime_snapshot = snap
+            elif snap != _mtime_snapshot:
+                _engine = WikiEngine(WIKI_DIR)
+                _mtime_snapshot = snap
+                logging.getLogger("wiki-brain").info("wiki auto-reloaded — external edits detected on disk")
     return _engine
 
 
