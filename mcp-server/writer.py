@@ -809,29 +809,37 @@ def _build_page(
 def _update_meta_on_write(current_fm_text: str, new_body: str) -> str:
     """Re-inject updated_at + recalculated metrics into existing frontmatter.
 
-    Called when updating an existing page — preserves created_at, title, tags,
-    but refreshes updated_at + body metrics.
+    YAML round-trip, not regex editing: the regex version replaced only the
+    key LINE, so a conventional multiline list (wikilinks:\n  - a\n  - b)
+    kept its orphaned continuation items and the frontmatter became
+    permanently unparseable on every write — silent corruption of exactly the
+    pages whose authors write careful yaml. Parsing and re-dumping preserves
+    every field type and ordering; formatting normalization (quote style) is
+    an acceptable price for never corrupting.
     """
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     meta = extract_page_meta(new_body)
 
-    def _set_fm_field(text: str, key: str, value: str) -> str:
-        pattern = re.compile(rf"^({re.escape(key)}:\s*).*$", re.MULTILINE)
-        repl = rf"\g<1>{value}"
-        if pattern.search(text):
-            return pattern.sub(repl, text)
-        # Field missing — insert before closing ---
-        return re.sub(r"(\n---\n)", f"\n{key}: {value}\\1", text, count=1)
+    match = _FRONTMATTER_RE.match(current_fm_text)
+    if not match:
+        return current_fm_text
+    try:
+        data = yaml.safe_load(match.group(1))
+    except yaml.YAMLError:
+        # Already-broken frontmatter: don't make it worse by half-editing.
+        return current_fm_text
+    if not isinstance(data, dict):
+        data = {}
 
-    text = current_fm_text
-    text = _set_fm_field(text, "updated_at", now_iso)
-    text = _set_fm_field(text, "word_count", str(meta["word_count"]))
-    text = _set_fm_field(text, "char_count",  str(meta["char_count"]))
-    text = _set_fm_field(text, "heading_count", str(meta["heading_count"]))
+    data["updated_at"] = now_iso
+    data["word_count"] = meta["word_count"]
+    data["char_count"] = meta["char_count"]
+    data["heading_count"] = meta["heading_count"]
     if meta["wikilinks"]:
-        wl_list = "[" + ", ".join(_yaml_quote(w) for w in meta["wikilinks"][:20]) + "]"
-        text = _set_fm_field(text, "wikilinks", wl_list)
-    return text
+        data["wikilinks"] = meta["wikilinks"][:20]
+
+    yaml_text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True, default_flow_style=False)
+    return "---\n" + yaml_text + "---\n" + current_fm_text[match.end():]
 
 
 def _append_under_heading(current: str, new_text: str, heading: str | None) -> str:

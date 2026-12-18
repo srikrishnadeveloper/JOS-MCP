@@ -932,6 +932,25 @@ Body text
         test("good pages still indexed alongside garbage", "good" in eng_res2.pages)
 
 
+
+    print("\n39. Frontmatter yaml round-trip (the corruption fix)")
+    import writer as wr_yaml, yaml as _yaml
+    multiline = "---\ntitle: T\nwikilinks:\n  - alpha\n  - beta\ntags:\n  - demo\n---\nbody\n"
+    out_y = wr_yaml._update_meta_on_write(multiline, "new body with [[gamma]]")
+    fm_y = _yaml.safe_load(out_y.split("---")[1])
+    test("multiline list frontmatter stays parseable", fm_y is not None)
+    test("tags survive rewrite", fm_y.get("tags") == ["demo"])
+    test("wikilinks refreshed not orphaned", "gamma" in str(fm_y.get("wikilinks")) and "beta" not in str(fm_y.get("wikilinks")))
+    test("body survives byte-exact", out_y.endswith("body\n"))
+    inline = "---\ntitle: T\ntags: [a, b]\n---\nx\n"
+    out_i = wr_yaml._update_meta_on_write(inline, "short body")
+    fm_i = _yaml.safe_load(out_i.split("---")[1])
+    test("inline style also round-trips", fm_i.get("tags") == ["a", "b"])
+    broken = "---\ntitle: \"unclosed\n---\nx\n"
+    out_b = wr_yaml._update_meta_on_write(broken, "body")
+    test("broken yaml untouched not worsened", out_b == broken)
+
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0
