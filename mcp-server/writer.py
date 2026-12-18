@@ -764,6 +764,9 @@ class GitHubWriter:
         call failed mid-sequence — here the ref only advances when the tree
         already contains the move AND every rewrite.
         """
+        if isinstance(link_rewrites, str) or not hasattr(link_rewrites, 'items'):
+            raise GitHubWriteError("link_rewrites must be a dict of path -> rewritten content (got a string — check argument order)")
+
         client = await self._http_client()
 
         r = await client.get(f"{self.base}/commits/{self.branch}", headers=self.headers, timeout=20)
