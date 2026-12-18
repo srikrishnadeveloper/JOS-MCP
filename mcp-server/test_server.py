@@ -519,6 +519,25 @@ Body text
 
     elapsed = time.time() - start
     print(f"\n{'=' * 60}")
+
+    print("\n21. Tool annotations reach the wire")
+    import asyncio
+    import server as srv_annot
+    async def _list_tools():
+        return await srv_annot.mcp_server.list_tools()
+    wire_tools = asyncio.run(_list_tools())
+    test("every tool carries annotations", all(t.annotations is not None for t in wire_tools),
+         f"{[t.name for t in wire_tools if t.annotations is None]}")
+    byname = {t.name: t.annotations for t in wire_tools}
+    test("read tools are readOnly+closed-world",
+         all(byname[n].readOnlyHint and not byname[n].openWorldHint for n in ("search", "fetch", "read_page") if n in byname))
+    test("append is non-idempotent (repeat appends twice)",
+         byname["append_to_page"].idempotentHint is False if "append_to_page" in byname else False)
+    test("delete is destructive",
+         byname["delete_page"].destructiveHint is True if "delete_page" in byname else False)
+    test("write tools are open-world",
+         all(byname[n].openWorldHint for n in ("create_page", "update_page") if n in byname))
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0

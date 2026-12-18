@@ -741,7 +741,7 @@ def _page_url(page: "WikiPage") -> str:
 #        connector finds pages but never shows their content.
 @mcp_server.tool(
     structured_output=True,
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
 )
 def search(query: str) -> dict[str, Any]:
     """Search the personal markdown wiki and return matching pages.
@@ -777,7 +777,7 @@ def search(query: str) -> dict[str, Any]:
 
 @mcp_server.tool(
     structured_output=True,
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
 )
 def fetch(id: str) -> dict[str, Any]:
     """Fetch the full markdown content of a wiki page by its id.
@@ -826,7 +826,7 @@ def fetch(id: str) -> dict[str, Any]:
 
 @mcp_server.tool(
     structured_output=True,
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
 )
 def read_page(name: str) -> dict[str, Any]:
     """Read a specific wiki page by name, title, or alias.
@@ -994,7 +994,7 @@ def _get_wiki_stats() -> dict[str, Any]:
     }
 
 
-@mcp_server.tool(structured_output=True)
+@mcp_server.tool(structured_output=True, annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 async def get_status() -> dict[str, Any]:
     """Wiki health snapshot: git state, page counts, recent changelog + file edits."""
     git_info = _get_git_info()
@@ -1013,7 +1013,7 @@ async def get_status() -> dict[str, Any]:
     }
 
 
-@mcp_server.tool()
+@mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def list_pages(folder: str = "") -> str:
     """List all wiki pages, optionally filtered by folder.
 
@@ -1041,7 +1041,7 @@ def list_pages(folder: str = "") -> str:
     return "\n".join(lines)
 
 
-@mcp_server.tool()
+@mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def get_people(name: str = "") -> str:
     """Get information about a person — family, friends, clients, classmates.
 
@@ -1079,7 +1079,7 @@ def get_people(name: str = "") -> str:
     return f"No information found about '{name}'."
 
 
-@mcp_server.tool()
+@mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def get_stats() -> str:
     """Get overall wiki statistics — page counts and folder breakdown."""
     engine = _get_engine()
@@ -1448,7 +1448,7 @@ def _require_writer():
 
 # --- Folder CRUD ---
 
-@mcp_server.tool()
+@mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True))
 async def create_folder(
     folder: str,
     reason: str = "",
@@ -1540,7 +1540,7 @@ async def create_folder(
     return f"Created empty folder `{folder}/` (.gitkeep marker)\n{commit_url}"
 
 
-@mcp_server.tool()
+@mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=True))
 async def delete_folder(folder: str, reason: str) -> str:
     """Delete a wiki folder and every file inside it (pages, markers, nested paths).
 
@@ -1587,7 +1587,7 @@ async def delete_folder(folder: str, reason: str) -> str:
     return "\n".join(lines)
 
 
-@mcp_server.tool()
+@mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=True))
 async def rename_folder(old_folder: str, new_folder: str, reason: str = "") -> str:
     """Rename or move a wiki folder by relocating every file inside it.
 
@@ -1642,7 +1642,7 @@ async def rename_folder(old_folder: str, new_folder: str, reason: str = "") -> s
 
 # --- Page CRUD ---
 
-@mcp_server.tool()
+@mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True))
 async def create_page(
     folder: str,
     name: str,
@@ -1731,7 +1731,7 @@ async def create_page(
     return f"Created {rel_path}\n{commit_url}{notion_note}"
 
 
-@mcp_server.tool()
+@mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=True))
 async def update_page(name: str, content: str, reason: str = "") -> str:
     """Replace the entire content of an existing page.
 
@@ -1783,7 +1783,7 @@ async def update_page(name: str, content: str, reason: str = "") -> str:
     return f"Updated {rel_path}\n{commit_url}{notion_note}"
 
 
-@mcp_server.tool()
+@mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
 async def append_to_page(name: str, content: str, heading: str = "") -> str:
     """Append content to an existing page, optionally under a heading.
 
@@ -1834,7 +1834,7 @@ async def append_to_page(name: str, content: str, heading: str = "") -> str:
     return f"Appended to {rel_path} ({target})\n{commit_url}{notion_note}"
 
 
-@mcp_server.tool()
+@mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=True))
 async def delete_page(name: str, reason: str) -> str:
     """Delete a wiki page. A reason is required for the audit log.
 
@@ -1929,7 +1929,7 @@ def _git_pull() -> str:
 
 # --- Rename / Move ---
 
-@mcp_server.tool()
+@mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=True))
 async def rename_page(
     name: str,
     new_name: str = "",
@@ -2050,7 +2050,7 @@ async def rename_page(
     return f"Renamed {old_rel} → {new_rel}"
 
 
-@mcp_server.tool()
+@mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=True))
 async def move_page(name: str, new_folder: str, reason: str = "") -> str:
     """Move a wiki page to a different folder (shortcut for rename_page).
 
@@ -2064,7 +2064,7 @@ async def move_page(name: str, new_folder: str, reason: str = "") -> str:
 
 # --- Admin tools ---
 
-@mcp_server.tool()
+@mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def list_folders() -> str:
     """List all wiki folders with page counts."""
     engine = _get_engine()
@@ -2077,7 +2077,7 @@ def list_folders() -> str:
 
 # --- Notion sync tools (optional; require NOTION_TOKEN + NOTION_DATABASE_ID) ---
 
-@mcp_server.tool()
+@mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=True))
 async def notion_sync_push(all_pages: bool = True) -> str:
     """Mirror wiki markdown into Notion (needs NOTION_TOKEN + NOTION_DATABASE_ID).
 
@@ -2099,7 +2099,7 @@ async def notion_sync_push(all_pages: bool = True) -> str:
         return f"Error: {e}"
 
 
-@mcp_server.tool()
+@mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=True))
 async def notion_sync_pull() -> str:
     """Pull edits made in Notion back into the GitHub wiki (needs NOTION_TOKEN + GITHUB_TOKEN)."""
     if NotionSync is None:
@@ -2112,7 +2112,7 @@ async def notion_sync_pull() -> str:
         return f"Error: {e}"
 
 
-@mcp_server.tool()
+@mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
 async def notion_sync_status() -> str:
     """Show Notion sync configuration and how many pages are mapped."""
     if NotionSync is None:
