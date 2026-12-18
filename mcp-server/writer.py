@@ -514,6 +514,86 @@ class GitHubWriter:
             raise _github_api_error("PATCH", f"git/refs/heads/{self.branch}", r)
         return moved
 
+    async def delete_wiki_folder_atomic(self, folder: str, reason: str) -> list[str]:
+        """Delete every file under wiki/<folder>/ in ONE atomic commit.
+
+        Same split-state hazard as rename: the contents-API loop deleted files
+        one at a time, so a mid-loop failure left the folder half-deleted with
+        the caller unable to tell which files survived. Here the ref only
+        advances once the deletion tree and commit exist.
+        """
+        folder = folder.strip("/ ")
+        base = f"wiki/{folder}"
+        client = await self._http_client()
+
+        r = await client.get(f"{self.base}/commits/{self.branch}", headers=self.headers, timeout=20)
+        if r.status_code >= 400:
+            raise _github_api_error("GET", f"commits/{self.branch}", r)
+        tip = r.json()
+        tip_sha = tip["sha"]
+        tree_sha = tip["commit"]["tree"]["sha"]
+
+        r = await client.get(
+            f"{self.base}/git/trees/{tree_sha}",
+            params={"recursive": "1"},
+            headers=self.headers,
+            timeout=30,
+        )
+        if r.status_code >= 400:
+            raise _github_api_error("GET", f"git/trees/{tree_sha}", r)
+        tree_data = r.json()
+        if tree_data.get("truncated"):
+            raise GitHubWriteError("Repository tree too large for atomic delete (GitHub truncated the listing)")
+
+        entries = tree_data.get("tree", [])
+        prefix = base + "/"
+        victims = [e for e in entries if e.get("type") == "blob" and e.get("path", "").startswith(prefix)]
+        if not victims:
+            raise GitHubWriteError(f"Folder not found or already empty: {folder}")
+
+        tree_entries = [
+            {
+                "path": e["path"],
+                "mode": e.get("mode", "100644"),
+                "type": "blob",
+                "sha": None,
+            }
+            for e in victims
+        ]
+
+        r = await client.post(
+            f"{self.base}/git/trees",
+            json={"base_tree": tree_sha, "tree": tree_entries},
+            headers=self.headers,
+            timeout=30,
+        )
+        if r.status_code >= 400:
+            raise _github_api_error("POST", "git/trees", r)
+        new_tree_sha = r.json()["sha"]
+
+        msg = f"wiki: delete folder {folder}"
+        if reason:
+            msg += f" — {reason[:120]}"
+        r = await client.post(
+            f"{self.base}/git/commits",
+            json={"message": msg, "tree": new_tree_sha, "parents": [tip_sha]},
+            headers=self.headers,
+            timeout=20,
+        )
+        if r.status_code >= 400:
+            raise _github_api_error("POST", "git/commits", r)
+        new_commit_sha = r.json()["sha"]
+
+        r = await client.patch(
+            f"{self.base}/git/refs/heads/{self.branch}",
+            json={"sha": new_commit_sha},
+            headers=self.headers,
+            timeout=20,
+        )
+        if r.status_code >= 400:
+            raise _github_api_error("PATCH", f"git/refs/heads/{self.branch}", r)
+        return [e["path"] for e in victims]
+
 
 # ------------------------------------------------------------------------
 # Frontmatter builders — auto-inject title, tags, timestamps, body metrics

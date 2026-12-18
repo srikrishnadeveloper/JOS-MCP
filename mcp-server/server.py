@@ -1619,7 +1619,7 @@ async def delete_folder(folder: str, reason: str) -> str:
         return f"Error: {msg}"
 
     try:
-        deleted_paths = await writer.delete_wiki_folder(folder, reason=reason)
+        deleted_paths = await writer.delete_wiki_folder_atomic(folder, reason=reason)
     except GitHubWriteError as e:
         return f"Error: {e}"
 

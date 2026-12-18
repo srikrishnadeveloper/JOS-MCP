@@ -621,6 +621,27 @@ Body text
     test("dest-exists refusal precedes any mutation", not any(c[0] in ("POST", "PATCH") for c in fk3.calls))
 
 
+    print("\n24. Atomic folder delete (git-data API)")
+    class _FakeClientD(_FakeClient):
+        async def get(self, url, **kw):
+            if "git/trees/tr" in url:
+                return _FakeResp(200, {"tree": [
+                    {"path": "wiki/doomed/a.md", "mode": "100644", "type": "blob", "sha": "bA"},
+                    {"path": "wiki/doomed/sub/b.md", "mode": "100644", "type": "blob", "sha": "bB"},
+                    {"path": "wiki/safe/c.md", "mode": "100644", "type": "blob", "sha": "bC"},
+                ]})
+            return await super().get(url, **kw)
+
+    fkd = _FakeClientD()
+    wrd = _writer_with(fkd)
+    deleted = asyncio.run(wrd.delete_wiki_folder_atomic("doomed", "cleanup"))
+    tree_post_d = [c for c in fkd.calls if c[0] == "POST" and "git/trees" in c[1]][0]
+    entries_d = tree_post_d[2]["tree"]
+    test("delete includes nested files", len(deleted) == 2)
+    test("neighbor folders untouched", not any("safe" in e["path"] for e in entries_d))
+    test("delete ref update is final", fkd.calls[-1][0] == "PATCH")
+
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0
