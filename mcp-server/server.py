@@ -1183,6 +1183,67 @@ def get_backlinks(name: str) -> dict[str, Any]:
     structured_output=True,
     annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
 )
+def list_tags() -> dict[str, Any]:
+    """List every tag in the wiki with page counts, most-used first.
+
+    Tags are the wiki's structured navigation layer — but without a way to
+    enumerate them they were invisible metadata. Use with search or read_page
+    to explore a topic cluster.
+    """
+    engine = _get_engine()
+    engine._prune_deleted_pages()
+    engine._refresh_external_changes()
+
+    counts: dict[str, int] = defaultdict(int)
+    for page in engine.pages.values():
+        if sanitize.is_private(page):
+            continue
+        for tag in page.tags:
+            t = str(tag).strip().lower()
+            if t:
+                counts[t] += 1
+    tags = [{"tag": t, "pages": n} for t, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+    return {"tags": tags, "total": len(tags), "summary": f"{len(tags)} distinct tags across the wiki."}
+
+
+@mcp_server.tool(
+    structured_output=True,
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+)
+def pages_by_tag(tag: str, limit: int = 30) -> dict[str, Any]:
+    """List pages carrying a given tag, alphabetically.
+
+    Args:
+        tag:   the tag to filter by (case-insensitive)
+        limit: maximum pages returned (1..100)
+    """
+    if not tag or not tag.strip():
+        return {"pages": [], "summary": "Error: tag is required."}
+    if len(tag) > 200:
+        return {"pages": [], "summary": "Error: tag too long."}
+    limit = max(1, min(100, limit))
+    engine = _get_engine()
+    engine._prune_deleted_pages()
+    engine._refresh_external_changes()
+
+    wanted = tag.strip().lower()
+    rows = []
+    for stem, page in engine.pages.items():
+        if sanitize.is_private(page):
+            continue
+        if wanted in [str(t).strip().lower() for t in page.tags]:
+            rows.append({"page": stem, "title": page.title, "folder": page.folder})
+    rows.sort(key=lambda r: r["page"])
+    total = len(rows)
+    rows = rows[:limit]
+    summary = f"{total} page(s) tagged '{wanted}'" if rows else f"No pages tagged '{wanted}'."
+    return {"pages": rows, "tag": wanted, "total": total, "summary": summary}
+
+
+@mcp_server.tool(
+    structured_output=True,
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+)
 def recent_changes(days: int = 7, limit: int = 20) -> dict[str, Any]:
     """List wiki pages modified within the last N days, newest first.
 

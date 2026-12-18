@@ -74,6 +74,10 @@ async def run():
             check("wiki_health_check works", len(t) > 10)
             t, _ = await call("recent_changes", {"days": 90})
             check("recent_changes works", len(t) > 10)
+            t, _ = await call("list_tags", {})
+            check("list_tags works", len(t) > 10)
+            t, _ = await call("pages_by_tag", {"tag": "demo"})
+            check("pages_by_tag works", len(t) > 10)
             t, _ = await call("notion_sync_status", {})
             check("notion_sync_status responds", len(t) > 3)
 
