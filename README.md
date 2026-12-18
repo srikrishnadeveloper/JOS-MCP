@@ -154,6 +154,7 @@ python mcp-server/test_server.py
 | `read_pages` (batch) | `append_to_page` |
 | `get_backlinks` | `replace_section` |
 | `get_status` | `remove_lines` |
+| | `edit_lines` (surgical swap) |
 | `list_pages` | `delete_page` |
 | `list_folders` | `delete_folder` |
 | `get_people` | `rename_page` |
