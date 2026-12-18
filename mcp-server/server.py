@@ -249,7 +249,14 @@ class WikiEngine:
         if folder == ".":
             folder = "root"
 
-        text = f.read_text(encoding="utf-8", errors="replace")
+        try:
+            text = f.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            # One unreadable file must never take the whole brain down — sync
+            # tools routinely garble permission bits, and a single 000-mode
+            # file otherwise means total startup failure with zero pages served.
+            logging.getLogger("wiki-brain").warning("Skipping unreadable wiki file %s: %s", f, exc)
+            return
         fm, body = self._parse_frontmatter(text)
 
         title = fm.get("title", f.stem.replace("-", " ").title())

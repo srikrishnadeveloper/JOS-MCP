@@ -909,6 +909,29 @@ Body text
         test("bare stem still resolves when unambiguous", eng_lad.get_page("diary") is not None)
 
 
+
+    print("\n38. Startup resilience to pathological files")
+    import tempfile as _tf3, os as _os3
+    with _tf3.TemporaryDirectory() as _td3:
+        from pathlib import Path as _P3
+        root3 = _P3(_td3)
+        (root3 / "index.md").write_text("# Index\n")
+        (root3 / "good.md").write_text("# Good\ncontent\n")
+        bad = root3 / "noperm.md"
+        bad.write_text("secret\n")
+        bad.chmod(0)
+        try:
+            eng_res = WikiEngine(root3)
+            test("unreadable file skipped not fatal", "good" in eng_res.pages and "noperm" not in eng_res.pages)
+        finally:
+            bad.chmod(0o644)
+        binf = root3 / "binary.md"
+        binf.write_bytes(b"\x89PNG\r\n" + bytes(range(256)) * 4)
+        eng_res2 = WikiEngine(root3)
+        test("binary garbage tolerated", "binary" in eng_res2.pages)
+        test("good pages still indexed alongside garbage", "good" in eng_res2.pages)
+
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0
