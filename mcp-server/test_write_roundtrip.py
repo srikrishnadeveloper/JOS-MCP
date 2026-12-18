@@ -66,7 +66,29 @@ proc = subprocess.Popen(
     env=env, cwd=os.path.dirname(os.path.abspath(__file__)),
     preexec_fn=os.setsid,
 )
-time.sleep(4)
+# readiness poll instead of a fixed sleep — boot time varies with load and a
+# fixed 4s either wastes time or races the bind (observed: intermittent
+# ConnectError harness failures that mask real signal / open spurious issues
+# in the scheduled action)
+import socket as _sock
+_ready = False
+for _ in range(60):
+    if proc.poll() is not None:
+        break
+    try:
+        _s = _sock.create_connection(("127.0.0.1", 8939), timeout=1)
+        _s.close()
+        _ready = True
+        break
+    except OSError:
+        time.sleep(0.5)
+if not _ready:
+    print("HARNESS ERROR: server did not start accepting connections within 30s")
+    try:
+        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+    except Exception:
+        pass
+    sys.exit(1)
 
 PASS = FAIL = 0
 def check(name, cond, detail=""):
