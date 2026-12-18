@@ -2826,6 +2826,7 @@ async def delete_folder(folder: str, reason: str) -> str:
     ]
     if notion_msgs:
         lines.append(f"- Notion: {len(notion_msgs)} page(s) archived")
+    engine._rebuild_backlinks()  # edges keyed by folder/stem move with the folder
     return "\n".join(lines)
 
 
@@ -2899,6 +2900,7 @@ async def rename_folder(old_folder: str, new_folder: str, reason: str = "") -> s
                 log.warning("[notion] folder-rename propagation failed for %s: %s", new_rel, e)
 
     notion_part = f", {notion_count} Notion mirror entrie(s) updated" if notion_count else ""
+    engine._rebuild_backlinks()  # edges keyed by folder/stem move with the folder
     return (
         f"Renamed folder `{old_folder}/` → `{new_folder}/` "
         f"({len(moved)} file(s) moved on GitHub, {len(pages)} page(s) re-indexed{notion_part})"
@@ -3339,6 +3341,7 @@ async def write_pages(ops: list[dict], reason: str = "") -> str:
             except OSError:
                 pass
 
+    engine._rebuild_backlinks()  # pure-delete batches otherwise leave phantom edges
     # Notion mirror propagation — same staleness class as single writes:
     # a batch that never reaches Notion silently desyncs the mirror.
     notion_note = ""
@@ -3410,6 +3413,7 @@ async def delete_page(name: str, reason: str, force: bool = False) -> str:
         return f"Error: {e}"
 
     _deindex_page_in_engine(engine, page)
+    engine._rebuild_backlinks()  # phantom edges to the deleted key otherwise linger
     _delete_local_copy(page.folder, page.stem)
 
     notion_note = ""
@@ -3438,6 +3442,18 @@ def _write_local_copy(folder: str, name: str, content: str) -> None:
         local_path = _local_page_path(folder, name)
         local_path.parent.mkdir(parents=True, exist_ok=True)
         local_path.write_text(content, encoding="utf-8")
+        # Sync memory mtime to the write — otherwise every scan sees a mismatch
+        # and wastefully deindex+reindexes every just-written page (the content
+        # is identical; pure churn). Safe ordering: memory content was already
+        # refreshed before this write, so no staleness window opens.
+        try:
+            engine = _get_engine()
+            key = engine.key_for(folder if folder else "root", name)
+            page = engine.pages.get(key)
+            if page is not None:
+                page.mtime = local_path.stat().st_mtime
+        except Exception:
+            pass
     except Exception as exc:
         log.warning("[local-sync] failed to write %s/%s.md: %s", folder, name, exc)
 
