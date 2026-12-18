@@ -225,7 +225,7 @@ def _start_rehydrate_thread() -> None:
             try:
                 new_dir = _hydrate_wiki_from_github()
                 if new_dir is not None:
-                    global WIKI_DIR, _engine
+                    global WIKI_DIR, _engine, _WIKI_SOURCE
                     new_engine = WikiEngine(new_dir)
                     # Sanity floor: a refresh that loses more than half the vault
                     # is upstream corruption or misconfiguration (wrong repo,
@@ -243,6 +243,10 @@ def _start_rehydrate_thread() -> None:
                     carried = _carry_forward_mtimes(WIKI_DIR, new_dir)
                     WIKI_DIR = new_dir
                     _engine = new_engine
+                    # A boot-time hydration failure (network blip) must not brand
+                    # the service demo/baked-in forever — the refresh thread
+                    # succeeding 30 minutes later IS hydration.
+                    _WIKI_SOURCE = "hydrated"
                     logging.getLogger("wiki-brain.hydrate").info(
                         "[hydrate] refreshed vault index from GitHub (%d mtimes carried)", carried
                     )
