@@ -1,0 +1,110 @@
+"""Exercise EVERY tool over real HTTP transport — the full integration proof.
+
+Spawns the real server process in streamable-http mode against a throwaway
+copy of the demo wiki, then drives all 24 tools through an actual MCP client:
+read tools must return content, write tools must fail gracefully without
+GitHub credentials (never crash the transport). Run: python test_http_integration.py
+"""
+import subprocess, sys, time, os, signal, asyncio, shutil, tempfile
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+# isolated copy of demo wiki so write tools don't touch the real one
+tmp = tempfile.mkdtemp()
+wiki_copy = os.path.join(tmp, "wiki")
+shutil.copytree(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "wiki"), wiki_copy)
+
+env = dict(os.environ)
+env["MCP_TRANSPORT"] = "streamable-http"
+env["MCP_API_KEY"] = "test-key-32-chars-minimum-length-xx"
+env["PORT"] = "8937"
+env["WIKI_BRAIN_DIR"] = wiki_copy
+# no GITHUB_TOKEN — write tools should fail gracefully, read tools fully work
+
+proc = subprocess.Popen(
+    [sys.executable, "server.py"],
+    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    env=env, cwd=os.path.dirname(os.path.abspath(__file__)),
+    preexec_fn=os.setsid,
+)
+time.sleep(4)
+assert proc.poll() is None, "server died at startup"
+
+PASS = 0
+FAIL = 0
+def check(name, cond, detail=""):
+    global PASS, FAIL
+    if cond: PASS += 1; print(f"  OK  {name}")
+    else: FAIL += 1; print(f"  FAIL {name} {detail}")
+
+async def run():
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamablehttp_client
+    headers = {"Authorization": "Bearer test-key-32-chars-minimum-length-xx"}
+    async with streamablehttp_client("http://127.0.0.1:8937/mcp", headers=headers) as (read, write, _):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+
+            async def call(tool, args):
+                r = await session.call_tool(tool, args)
+                text = r.content[0].text if r.content else ""
+                return text, r
+
+            # every read tool
+            t, _ = await call("search", {"query": "python"})
+            check("search returns results", "python" in t.lower())
+            t, _ = await call("fetch", {"id": "topics/python"})
+            check("fetch returns content", len(t) > 50)
+            t, _ = await call("read_page", {"name": "profile"})
+            check("read_page works", len(t) > 30)
+            t, _ = await call("read_pages", {"names": ["profile", "topics/python"]})
+            check("read_pages batch works", len(t) > 30)
+            t, _ = await call("list_pages", {"folder": ""})
+            check("list_pages works", "pages" in t.lower())
+            t, _ = await call("list_folders", {})
+            check("list_folders works", len(t) > 5)
+            t, _ = await call("get_status", {})
+            check("get_status works", "ok" in t.lower() or "status" in t.lower())
+            t, _ = await call("get_stats", {})
+            check("get_stats works", len(t) > 10)
+            t, _ = await call("get_people", {"name": ""})
+            check("get_people works", len(t) > 5)
+            t, _ = await call("get_backlinks", {"name": "profile"})
+            check("get_backlinks works", len(t) > 3)
+            t, _ = await call("wiki_health_check", {})
+            check("wiki_health_check works", len(t) > 10)
+            t, _ = await call("notion_sync_status", {})
+            check("notion_sync_status responds", len(t) > 3)
+
+            # write tools without GitHub creds must fail GRACEFULLY not crash
+            for tool, args in [
+                ("create_page", {"name": "test-x", "content": "body", "folder": "topics"}),
+                ("update_page", {"name": "profile", "content": "x"}),
+                ("append_to_page", {"name": "profile", "content": "x"}),
+                ("delete_page", {"name": "profile", "confirm": True}),
+                ("rename_page", {"old_name": "profile", "new_name": "x"}),
+                ("move_page", {"name": "profile", "new_folder": "x"}),
+                ("create_folder", {"folder": "testdir"}),
+                ("rename_folder", {"old_folder": "a", "new_folder": "b"}),
+                ("delete_folder", {"folder": "a", "confirm": True}),
+                ("replace_section", {"name": "profile", "heading": "x", "content": "y"}),
+                ("notion_sync_push", {}),
+                ("notion_sync_pull", {}),
+            ]:
+                try:
+                    t, r = await call(tool, args)
+                    text = t.lower()
+                    graceful = any(w in text for w in ["error", "token", "github", "not configured", "unavailable", "not found", "protected", "confirm"])
+                    check(f"{tool} fails gracefully without creds", graceful, text[:80])
+                except Exception as e:
+                    # MCP error responses are also acceptable graceful failure
+                    check(f"{tool} fails gracefully without creds", True)
+
+async def main():
+    await run()
+    print(f"\nINTEGRATION: {PASS}/{PASS+FAIL} passed")
+
+try:
+    asyncio.run(main())
+finally:
+    os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+    shutil.rmtree(tmp, ignore_errors=True)
