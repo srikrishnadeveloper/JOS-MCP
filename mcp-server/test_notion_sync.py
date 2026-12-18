@@ -407,6 +407,36 @@ def main() -> bool:
     asyncio.run(test_notion_client_retries_429())
     test_resolve_api_base()
 
+    # dry-run discipline: plans without mutations, real runs mutate, reruns skip
+    async def test_dry_run(tmp2):
+        wiki = tmp2 / "wiki"
+        wiki.mkdir()
+        (wiki / "page-a.md").write_text("---\ntitle: Page A\n---\ncontent A\n")
+        old_wiki, old_root = ns._WIKI_DIR, ns._REPO_ROOT
+        ns._WIKI_DIR, ns._REPO_ROOT = wiki, tmp2
+        try:
+            client = MagicMock()
+            client.query_database = AsyncMock(return_value=[])
+            client.create_db_page = AsyncMock(return_value="new-id")
+            client.update_db_properties = AsyncMock()
+            client.replace_markdown = AsyncMock()
+            state = ns.SyncState(tmp2 / "state.json")
+            state.set_database_id("db-1")
+            sync = ns.NotionSync(client=client, state=state)
+
+            plan = await sync.push_all(dry_run=True)
+            test("dry run plans creates", any("plan create" in p for p in plan), repr(plan))
+            test("dry run zero mutations", client.create_db_page.call_count == 0 and client.replace_markdown.call_count == 0)
+            real = await sync.push_all(dry_run=False)
+            test("real run mutates", client.create_db_page.call_count == 1)
+            rerun = await sync.push_all(dry_run=False)
+            test("rerun skips unchanged", any("skip" in r for r in rerun), repr(rerun))
+        finally:
+            ns._WIKI_DIR, ns._REPO_ROOT = old_wiki, old_root
+
+    with tempfile.TemporaryDirectory() as tdry:
+        asyncio.run(test_dry_run(Path(tdry)))
+
     print(f"\n{'=' * 60}")
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed")
     print("=" * 60)

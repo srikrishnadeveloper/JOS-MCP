@@ -1513,8 +1513,8 @@ def prompt_notion_sync(direction: str = "both") -> str:
     return f"""Sync the wiki with the Notion mirror (direction: {direction}):
 
 1. Run `notion_sync_status` first — if not configured, guide the user to set NOTION_TOKEN and NOTION_DATABASE_ID per docs/NOTION.md.
-2. Always dry-run before applying: `sync_wiki_to_notion` / `sync_notion_to_wiki` with dry_run=true, review the planned changes.
-3. Apply only after reviewing the dry-run output.
+2. Always dry-run before applying: `notion_sync_push` with dry_run=true, review the planned creates/updates/skips.
+3. Apply only after reviewing the dry-run output — rerun with dry_run=false.
 4. Content flows through the privacy boundary in both directions — private wiki pages never leave the local vault.
 
 Remember: the wiki is the source of truth for structure; Notion is a viewing/editing mirror."""
@@ -2641,7 +2641,7 @@ def list_folders() -> str:
 # --- Notion sync tools (optional; require NOTION_TOKEN + NOTION_DATABASE_ID) ---
 
 @mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=True))
-async def notion_sync_push(all_pages: bool = True) -> str:
+async def notion_sync_push(all_pages: bool = True, dry_run: bool = False) -> str:
     """Mirror wiki markdown into Notion (needs NOTION_TOKEN + NOTION_DATABASE_ID).
 
     create_page / update_page / append_to_page already auto-push the one file
@@ -2649,14 +2649,19 @@ async def notion_sync_push(all_pages: bool = True) -> str:
 
     Args:
         all_pages: push every wiki file (default True).
+        dry_run:   plan only — list what WOULD be created/updated/skipped
+                   without mutating anything. Always dry-run a first sync.
     """
     if NotionSync is None:
         return "Error: notion_sync module not available."
     try:
         sync = NotionSync()
         if all_pages:
-            lines = await sync.push_all()
-            return "\n".join(lines) if lines else "No wiki files to push."
+            lines = await sync.push_all(dry_run=dry_run)
+            if not lines:
+                return "No wiki files to push."
+            header = "DRY RUN — nothing was mutated:\n" if dry_run else ""
+            return header + "\n".join(lines)
         return "Error: set all_pages=true, or just create_page (it auto-syncs one file)."
     except NotionSyncError as e:
         return f"Error: {e}"

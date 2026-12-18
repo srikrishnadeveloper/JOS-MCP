@@ -431,7 +431,7 @@ class NotionSync:
                 if not self.state.get_page(rel):
                     self.state.set_page(rel, {"notion_page_id": page["id"], "imported": True})
 
-    async def push_file(self, rel_path: str) -> str:
+    async def push_file(self, rel_path: str, dry_run: bool = False) -> str:
         db_id = self.state.database_id
         if not db_id:
             raise NotionSyncError("NOTION_DATABASE_ID not set — run: python notion_sync.py setup")
@@ -454,6 +454,10 @@ class NotionSync:
             return f"skip {rel} (unchanged)"
 
         page_id = entry.get("notion_page_id") or self._path_index.get(rel)
+
+        if dry_run:
+            planned = "update" if page_id else "create"
+            return f"plan {planned} {rel}"
 
         if page_id:
             await self.client.update_db_properties(
@@ -487,7 +491,7 @@ class NotionSync:
         )
         return f"{action} {rel} -> Notion ({page_id})"
 
-    async def push_all(self) -> list[str]:
+    async def push_all(self, dry_run: bool = False) -> list[str]:
         if not self.state.database_id:
             await self.setup(os.environ.get("NOTION_PARENT_PAGE_ID") or None)
         await self._ensure_path_index()
@@ -496,7 +500,7 @@ class NotionSync:
         for path in _iter_wiki_files():
             rel = _wiki_rel_path(path)
             try:
-                msg = await self.push_file(rel)
+                msg = await self.push_file(rel, dry_run=dry_run)
                 results.append(msg)
                 log.info(msg)
             except NotionSyncError as e:
