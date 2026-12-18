@@ -1527,6 +1527,15 @@ Body text
     _dupes = [t for t in set(_registered) if _registered.count(t) > 1]
     test("no double-registered tools", not _dupes, f"dupes: {_dupes}")
 
+    # grep_wiki context-lines pins — added 2026-12-19 with grep -C parity
+    _g0 = asyncio.run(srv.grep_wiki("Preferences", folder="personal", max_results=3))
+    test("grep plain mode has no context lines", "-" * 1 + "—" not in _g0 and "`-" not in _g0.replace("`:", ""), _g0[:80])
+    _g1 = asyncio.run(srv.grep_wiki("Preferences", folder="personal", max_results=3, context_lines=1))
+    test("grep context mode emits context lines", "-" in _g1 and len(_g1) > len(_g0), repr(_g1[:80]))
+    test("grep context preserves match lines", "`:" in _g1.replace("`-", ""), _g1[:80])
+    _g2 = asyncio.run(srv.grep_wiki("Preferences", folder="personal", max_results=3, context_lines=99))
+    test("grep context capped at 5", _g2.count("\n") < 200, "uncapped context flood")
+
     # Instruction-coverage pin — instructions are the PRIMARY agent discovery
     # surface: a tool not taught there effectively doesn't exist for connector
     # users. Both ingest_url and grep_wiki shipped untaught until 2026-12-19.

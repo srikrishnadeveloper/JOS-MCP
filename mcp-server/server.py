@@ -1536,15 +1536,16 @@ def _read_page_missing(name: str, suggestions: list[str], summary: str, ambiguou
 #        so it can display and cite it. Without a conforming fetch tool the
 #        connector finds pages but never shows their content.
 @mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
-async def grep_wiki(pattern: str, folder: str = "", max_results: int = 30, ignore_case: bool = True) -> str:
+async def grep_wiki(pattern: str, folder: str = "", max_results: int = 30, ignore_case: bool = True, context_lines: int = 0) -> str:
     """Exact-substring or regex search across all page content — precision complement
     to ranked search: use it for verbatim strings, error messages, IDs, or syntax.
 
     Args:
-        pattern:     text or regex to match (invalid regex falls back to literal text).
-        folder:      restrict to one folder (default: all).
-        max_results: cap on returned matches (default 30).
-        ignore_case: case-insensitive matching (default true).
+        pattern:       text or regex to match (invalid regex falls back to literal text).
+        folder:        restrict to one folder (default: all).
+        max_results:   cap on returned matches (default 30).
+        ignore_case:   case-insensitive matching (default true).
+        context_lines: lines of surrounding context per match, like grep -C (0–5, default 0).
 
     Returns matching lines with page keys and line numbers — pair with read_page's
     offset/limit windows to jump straight to context. Privacy gates apply exactly
@@ -1555,17 +1556,25 @@ async def grep_wiki(pattern: str, folder: str = "", max_results: int = 30, ignor
         return "Error: pattern is required."
     if len(pattern) > 500:
         return "Error: pattern too long (max 500 characters)."
+    max_results = max(1, min(int(max_results or 30), 100))
+    context_lines = max(0, min(int(context_lines or 0), 5))
     engine = _get_engine()
 
     flags = re.IGNORECASE if ignore_case else 0
+    import warnings as _warnings
     try:
-        rx = re.compile(pattern, flags)
+        with _warnings.catch_warnings():
+            # compiling text like "[[wikilink" fires a nested-set FutureWarning
+            # before erroring into the literal fallback — keep it out of server logs
+            _warnings.simplefilter("ignore", FutureWarning)
+            rx = re.compile(pattern, flags)
     except re.error:
         rx = re.compile(re.escape(pattern), flags)
     if rx.pattern in ("", ".*", "^", "$"):
         return "Error: pattern matches everything — be more specific."
 
-    matches: list[str] = []
+    blocks: list[str] = []
+    match_count = 0
     pages_scanned = 0
     truncated = False
     for key in sorted(engine.pages):
@@ -1575,24 +1584,47 @@ async def grep_wiki(pattern: str, folder: str = "", max_results: int = 30, ignor
         if sanitize.is_private(page):
             continue
         pages_scanned += 1
-        for i, line in enumerate(page.body.split("\n"), 1):
-            if rx.search(line):
-                text = line.strip()
+        lines = page.body.split("\n")
+        hits = [i for i, line in enumerate(lines) if rx.search(line)]
+        if not hits:
+            continue
+        budget = max_results - match_count
+        take = hits[:budget]
+        if len(hits) > len(take):
+            truncated = True
+        match_count += len(take)
+        # expand windows around hits and merge overlaps (grep -C semantics)
+        windows: list[list] = []
+        for i in take:
+            start = max(0, i - context_lines)
+            end = min(len(lines) - 1, i + context_lines)
+            if windows and start <= windows[-1][1] + 1:
+                windows[-1][1] = max(windows[-1][1], end)
+                windows[-1][2].add(i)
+            else:
+                windows.append([start, end, {i}])
+        for start, end, hitset in windows:
+            out = []
+            for n in range(start, end + 1):
+                text = lines[n].strip()
                 if len(text) > 160:
                     text = text[:157] + "..."
-                matches.append(f"`{key}`:{i}: {text}")
-                if len(matches) >= max_results:
-                    truncated = True
-                    break
-        if truncated:
+                if n in hitset:
+                    out.append(f"`{key}`:{n + 1}: {text}")
+                else:
+                    out.append(f"`{key}`-{n + 1}- {text}")
+            blocks.append("\n".join(out))
+        if match_count >= max_results:
+            truncated = True  # budget exhausted — more matches may exist in unscanned pages
             break
 
-    if not matches:
+    if not blocks:
         return f"No matches for `{pattern}` across {pages_scanned} pages."
-    header = f"**{len(matches)}{'+' if truncated else ''} match(es)** for `{pattern}`"
+    header = f"**{match_count}{'+' if truncated else ''} match(es)** for `{pattern}`"
     if folder:
         header += f" in `{folder}`"
-    return header + "\n\n" + "\n".join(matches)
+    joiner = "\n--\n" if context_lines else "\n"
+    return header + "\n\n" + joiner.join(blocks)
 
 
 @mcp_server.tool(
