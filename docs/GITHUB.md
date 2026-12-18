@@ -21,8 +21,11 @@ In `.env`:
 ```env
 GITHUB_TOKEN=github_pat_xxxxxxxx
 GITHUB_REPO=your-username/wiki-brain
-GITHUB_BRANCH=main
 ```
+
+The branch is **auto-detected** from the repo's default branch — you do not need
+`GITHUB_BRANCH`. Set it only as an explicit override for non-default-branch
+setups; a wrong value silently writes where nobody reads.
 
 On **Render**, add the same variables in the dashboard (never commit `.env`).
 
