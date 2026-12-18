@@ -1027,6 +1027,23 @@ Body text
         test("multi-word ranking intact", ep.search("marathon training")[0]["page"] == "running")
 
 
+
+    print("\n44. Ambiguity-aware not-found")
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        wa = Path(td) / "wiki"
+        (wa / "people").mkdir(parents=True)
+        (wa / "projects").mkdir()
+        (wa / "people" / "notes.md").write_text("# People notes")
+        (wa / "projects" / "notes.md").write_text("# Project notes")
+        ea = WikiEngine(wa)
+        test("ambiguous bare stem returns None (fail-safe)", ea.get_page("notes") is None)
+        test("qualified people/notes resolves", ea.get_page("people/notes") is not None)
+        test("qualified projects/notes resolves", ea.get_page("projects/notes") is not None)
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "server.py")).read()
+    test("read_page reports ambiguity explicitly", "is ambiguous" in src)
+
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0

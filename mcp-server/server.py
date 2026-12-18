@@ -1048,6 +1048,23 @@ def read_page(name: str) -> dict[str, Any]:
     engine = _get_engine()
     page = engine.get_page(name)
     if not page:
+        # Ambiguity is a different failure than absence: the page EXISTS but the
+        # bare stem can't pick between folders. Say so explicitly and hand back
+        # the qualified names — search suggestions alone never explain why a
+        # page that clearly exists "wasn't found".
+        stem_lower = name.lower().strip()
+        ambiguous = sorted(k for k in engine.pages if k.rsplit("/", 1)[-1] == stem_lower or k == stem_lower)
+        if len(ambiguous) > 1:
+            visible = [k for k in ambiguous if not sanitize.is_private(engine.pages[k])]
+            if len(visible) > 1:
+                hints = ", ".join(f"`{k}`" for k in visible)
+                return {
+                    "found":       False,
+                    "query":       name,
+                    "suggestions": visible,
+                    "summary":     f"`{name}` is ambiguous — it exists in multiple folders. Use a qualified name: {hints}",
+                    "ambiguous":   True,
+                }
         suggestions = [
             s for s in engine.search(name, limit=10)
             if (candidate := engine.pages.get(s["page"])) is not None and not sanitize.is_private(candidate)
