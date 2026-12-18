@@ -656,7 +656,26 @@ class WikiEngine:
                 if s in self.pages and self.pages[s].folder.lower() == folder_lower
             }
 
-        ranked = sorted(scores.items(), key=lambda x: -x[1])[:limit]
+        # Tiebreak: exact score ties are common (every boost saturates
+        # identically across similar pages) — insertion-order tiebreak is
+        # arbitrary. Recency is the principled tiebreak: equally relevant,
+        # recently-maintained knowledge wins. Strictly bounded: only reorders
+        # pages whose scores are exactly equal. Stable-sort chaining: sort by
+        # recency first, then by score — ties keep the recency order.
+        def _recency_key(item):
+            page = self.pages.get(item[0])
+            if page is not None and isinstance(page.frontmatter, dict):
+                # updated beats created beats extracted (archives carry only the
+                # extraction date) — ISO dates and datetime objects both str()
+                # into correctly-sorting ISO form.
+                for field in ("updated", "created", "extracted"):
+                    val = page.frontmatter.get(field)
+                    if val:
+                        return str(val)
+            return ""
+
+        by_recency = sorted(scores.items(), key=_recency_key, reverse=True)
+        ranked = sorted(by_recency, key=lambda x: -x[1])[:limit]
 
         results = []
         for stem, score in ranked:
