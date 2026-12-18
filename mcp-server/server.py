@@ -323,6 +323,22 @@ class WikiEngine:
         for w in words | important_words:
             self.word_index[w].add(page_key)
 
+    def _prefix_index_matches(self, prefix: str, cap: int = 40) -> set:
+        """Indexed words starting with `prefix`, found by bisecting the sorted
+        key list — O(log n) per query word instead of scanning the whole index.
+        Capped so common prefixes ('re', 'un') can't explode scoring cost."""
+        import bisect
+        keys = sorted(self.word_index.keys())
+        lo = bisect.bisect_left(keys, prefix)
+        out = set()
+        for k in keys[lo:]:
+            if not k.startswith(prefix):
+                break
+            out.add(k)
+            if len(out) >= cap:
+                break
+        return out
+
     def _deindex_key(self, page_key: str) -> None:
         """Remove one page from all indexes (used before re-indexing or pruning)."""
         self.pages.pop(page_key, None)
@@ -404,12 +420,22 @@ class WikiEngine:
         scores: dict[str, float] = defaultdict(float)
 
         # Scoring tiers: body match (+2) · title/tag boost (+4) · phrase in title (+8) · phrase in body (+3)
+        # Query words expand to indexed words by exact match OR prefix — without
+        # this, searching "run" missed pages about "running" entirely (zero
+        # stemming meant natural-language queries failed on every inflection).
+        # Exact matches score full; prefix expansions score slightly less since
+        # "run" also catches "rundown". Words under 3 chars stay exact-only.
         for word in query_words:
-            for stem in self.word_index.get(word, set()):
-                scores[stem] += 2.0
-                # Extra boost if word is in title/stem/tags
-                if stem in self.stem_words and word in self.stem_words[stem]:
-                    scores[stem] += 4.0
+            indexed_forms = {word}
+            if len(word) >= 3:
+                indexed_forms |= self._prefix_index_matches(word)
+            for form in indexed_forms:
+                exact = form == word
+                for stem in self.word_index.get(form, set()):
+                    scores[stem] += 2.0 if exact else 1.5
+                    # Extra boost if word is in title/stem/tags
+                    if exact and stem in self.stem_words and word in self.stem_words[stem]:
+                        scores[stem] += 4.0
 
         # Boost: exact phrase match in title
         for stem, page in self.pages.items():

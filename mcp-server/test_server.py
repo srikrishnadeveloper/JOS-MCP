@@ -1010,6 +1010,23 @@ Body text
         test("__pycache__ excluded", not any("cached" in k for k in e_noise.pages))
 
 
+
+    print("\n43. Prefix-expansion search (inflection matching)")
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        wi = Path(td) / "wiki"
+        wi.mkdir()
+        (wi / "running.md").write_text("# Running Guide\n\nMarathon training for runners.")
+        (wi / "cooking.md").write_text("# Cooking\n\nRecipes for baked goods.")
+        ep = WikiEngine(wi)
+        test("'run' finds running page", any(x["page"] == "running" for x in ep.search("run")))
+        test("'marathon' matches marathons", any(x["page"] == "running" for x in ep.search("marathon")))
+        test("'bake' matches baked", any(x["page"] == "cooking" for x in ep.search("bake")))
+        test("exact search precision kept", "running" not in [x["page"] for x in ep.search("cooking recipes")])
+        test("unrelated query empty", ep.search("astrophysics zqx") == [])
+        test("multi-word ranking intact", ep.search("marathon training")[0]["page"] == "running")
+
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0
