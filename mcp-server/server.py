@@ -2374,9 +2374,6 @@ def _sanitize_commit_message(message: str, engine: WikiEngine) -> str:
             continue
         rel = f"{page.stem}.md" if page.folder == "root" else f"{page.folder}/{page.stem}.md"
         private_paths.update({rel, f"wiki/{rel}", page.stem})
-    for token in sorted(private_paths, key=len, reverse=True):
-        if token:
-            sanitized = sanitized.replace(token, "[private-page]")
     sensitive_folders = "|".join(sorted(sanitize.PRIVATE_FOLDERS))
     sanitized = re.sub(
         rf"(?<![\w])(?:{sensitive_folders})(?:/[^\s→]+)?",
@@ -2384,6 +2381,11 @@ def _sanitize_commit_message(message: str, engine: WikiEngine) -> str:
         sanitized,
         flags=re.IGNORECASE,
     )
+    # Exact private-page replacement happens after folder redaction so the
+    # placeholder itself is never re-scanned as the word "private".
+    for token in sorted(private_paths, key=len, reverse=True):
+        if token:
+            sanitized = sanitized.replace(token, "[private-page]")
     return sanitized
 
 
