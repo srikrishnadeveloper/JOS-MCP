@@ -1,6 +1,7 @@
 ---
 title: Python
 tags: [python, topic, demo]
+aliases: [python programming, python notes]
 created: 2026-06-08
 updated: 2026-06-08
 ---

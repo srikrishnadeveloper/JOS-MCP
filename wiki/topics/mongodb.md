@@ -1,6 +1,7 @@
 ---
 title: MongoDB
 tags: [mongodb, database, demo]
+aliases: [mongodb notes, mongodb setup]
 created: 2026-06-08
 updated: 2026-06-08
 ---
