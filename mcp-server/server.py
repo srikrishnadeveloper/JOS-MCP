@@ -1682,6 +1682,27 @@ def _deindex_page_in_engine(engine: WikiEngine, page: WikiPage) -> None:
                 engine.word_index.pop(word, None)
 
 
+def _broken_links_warning(engine: WikiEngine, content: str, self_key: str = "") -> str:
+    """Detect wikilinks in freshly written content that resolve to nothing.
+
+    Write-time is when broken links are cheapest to fix — the author is right
+    there. Returns "" when clean, else a warning naming the unresolvable
+    targets so the caller can append it to the tool response.
+    """
+    broken: list[str] = []
+    for m in _WIKILINK_RE.finditer(content):
+        target = m.group(1).strip()
+        resolved = engine._resolve_name(target)
+        if resolved is None:
+            if target not in broken:
+                broken.append(target)
+    if not broken:
+        return ""
+    shown = ", ".join(f"[[{b}]]" for b in broken[:8])
+    extra = f" and {len(broken) - 8} more" if len(broken) > 8 else ""
+    return f" — WARNING: {len(broken)} link(s) resolve to no page: {shown}{extra}. Create the target pages or fix the links."
+
+
 def _refresh_page_in_engine(engine: WikiEngine, page: WikiPage, full_content: str) -> None:
     """Replace a page's parsed state and refresh every derived search index."""
     _deindex_page_in_engine(engine, page)
@@ -2030,7 +2051,8 @@ async def create_page(
     commit_url = result.get("commit", {}).get("html_url", "")
     rel_path = f"wiki/{folder}/{name}.md"
     notion_note = await _maybe_notion_push(rel_path)
-    return f"Created {rel_path}\n{commit_url}{notion_note}"
+    link_warning = _broken_links_warning(engine, full_content, engine.key_for(folder, name))
+    return f"Created {rel_path}\n{commit_url}{notion_note}{link_warning}"
 
 
 @mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=True))
@@ -2082,7 +2104,8 @@ async def update_page(name: str, content: str, reason: str = "") -> str:
 
     commit_url = result.get("commit", {}).get("html_url", "")
     notion_note = await _maybe_notion_push(rel_path)
-    return f"Updated {rel_path}\n{commit_url}{notion_note}"
+    link_warning = _broken_links_warning(engine, full_content, engine.key_for(page.folder, page.stem))
+    return f"Updated {rel_path}\n{commit_url}{notion_note}{link_warning}"
 
 
 @mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
@@ -2133,7 +2156,9 @@ async def append_to_page(name: str, content: str, heading: str = "") -> str:
     commit_url = result.get("commit", {}).get("html_url", "")
     target = f"under '{heading}'" if heading else "at end"
     notion_note = await _maybe_notion_push(rel_path)
-    return f"Appended to {rel_path} ({target})\n{commit_url}{notion_note}"
+    # scan the introduced fragment — pre-existing broken links are wiki_health's job
+    link_warning = _broken_links_warning(engine, content)
+    return f"Appended to {rel_path} ({target})\n{commit_url}{notion_note}{link_warning}"
 
 
 @mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=True))

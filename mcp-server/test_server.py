@@ -749,6 +749,16 @@ Body text
     test("oversized page names safe", eng_b.get_page("z" * 900) is None)
 
 
+    print("\n31. Write-time broken-link validation")
+    import server as srv_lw
+    eng_lw = srv_lw._get_engine()
+    w_bad = srv_lw._broken_links_warning(eng_lw, "x [[definitely-not-a-page-zzz]] y")
+    test("broken link warning fires", "definitely-not-a-page-zzz" in w_bad)
+    test("warning guides the fix", "Create the target pages" in w_bad)
+    test("valid links silent", srv_lw._broken_links_warning(eng_lw, "x [[mongodb]] y") == "")
+    test("no links silent", srv_lw._broken_links_warning(eng_lw, "plain prose") == "")
+
+
 
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
