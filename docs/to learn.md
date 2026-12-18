@@ -19,10 +19,10 @@ Open **`opensource/docs/LEARNING.md`** — full study order, glossary, and hands
 ### 2. Core code (main focus) ⭐
 | # | File | Start here because… |
 |---|------|---------------------|
-| 1 | **`mcp-server/sanitize.py`** | Smallest file (~145 lines) — privacy/redaction |
+| 1 | **`mcp-server/sanitize.py`** | Smallest file (~220 lines) — privacy/redaction |
 | 2 | **`mcp-server/test_server.py`** | Shows how the engine behaves; run after changes |
 | 3 | **`mcp-server/writer.py`** | GitHub saves (only if you use cloud writes) |
-| 4 | **`mcp-server/server.py`** | The brain — search, tools, auth (~1500 lines) |
+| 4 | **`mcp-server/server.py`** | The brain — search, tools, auth (~2800 lines) |
 
 **Inside `server.py`, read in this order:**
 1. Configuration → `WIKI_DIR`
