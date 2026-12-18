@@ -18,12 +18,13 @@ HOW IT RUNS:
   Local:  python server.py  →  stdio  →  Cursor spawns this as a subprocess
   Cloud:  Docker on Render  →  HTTP   →  ChatGPT calls https://you.onrender.com/mcp
 
-TOOLS: 20 read · 15 write · 3 notion-sync · 1 fetch · 2 resources — see README.md
+TOOLS: 20 read · 16 write · 3 notion-sync · 1 fetch · 2 resources — see README.md
   ChatGPT connectors use the `search` + `fetch` pair (OpenAI MCP schema);
   `search` returns {results:[{id,title,url}]} and `fetch` returns the full
   markdown of a page by id so ChatGPT can display and cite it.
 """
 
+import asyncio
 import hashlib
 import hmac
 import httpx
@@ -226,6 +227,83 @@ def _carry_forward_mtimes(old_dir: "Path", new_dir: "Path") -> int:
     return carried
 
 
+def _attempt_refresh() -> dict:
+    """Pull the latest vault from GitHub and atomically swap the engine.
+
+    Shared by the periodic rehydrate loop and the refresh_wiki tool.
+    Returns an outcome dict: {"refreshed": bool, "pages": int, ...} with one of
+    "error" / "skipped" / "rejected" set when the swap did not happen.
+    Blocking IO (urllib) — callers in async context must use asyncio.to_thread.
+    """
+    log = logging.getLogger("wiki-brain.hydrate")
+    try:
+        # Snapshot the write generation before the pull: a write landing
+        # mid-pull is not in the tarball, so swapping would drop it from
+        # the in-memory index until the next cycle — memory-first writes
+        # must not be undone by a wholesale engine swap.
+        try:
+            import writer as _writer_mod
+            gen_before = _writer_mod.write_generation()
+        except Exception:
+            gen_before = None
+        new_dir = _hydrate_wiki_from_github()
+        if new_dir is None:
+            return {"refreshed": False, "error": (_HYDRATE_ERROR or "hydration failed")}
+        global WIKI_DIR, _engine, _WIKI_SOURCE
+        new_engine = WikiEngine(new_dir)
+        # Sanity floor: a refresh that loses more than half the vault
+        # is upstream corruption or misconfiguration (wrong repo,
+        # truncated archive), never a legitimate edit pattern — an
+        # intentional mass delete lands at the next boot anyway.
+        # Refuse the swap: stale-but-complete beats fresh-but-empty.
+        current_count = len(_engine.pages) if _engine is not None else 0
+        if current_count >= 20 and len(new_engine.pages) < current_count * 0.5:
+            log.warning(
+                "[hydrate] refresh REJECTED — new vault has %d pages vs current %d "
+                "(>50%% loss). Serving existing index. If intentional, restart the service.",
+                len(new_engine.pages), current_count,
+            )
+            import shutil as _shutil
+            _shutil.rmtree(new_dir, ignore_errors=True)
+            return {"refreshed": False, "rejected": f"new vault has {len(new_engine.pages)} pages vs current {current_count} (>50% loss) — refusing swap"}
+        if gen_before is not None:
+            try:
+                if _writer_mod.write_generation() != gen_before:
+                    log.info(
+                        "[hydrate] refresh SKIPPED — writes landed during the pull; "
+                        "the snapshot is already stale. Next cycle picks everything up."
+                    )
+                    import shutil as _shutil
+                    _shutil.rmtree(new_dir, ignore_errors=True)
+                    return {"refreshed": False, "skipped": "writes landed during the pull — snapshot already stale"}
+            except Exception:
+                pass
+        carried = _carry_forward_mtimes(WIKI_DIR, new_dir)
+        # Retire the previous hydration snapshot — every cycle
+        # extracts a full vault copy into a fresh mkdtemp, and /tmp
+        # persists for the service lifetime: without cleanup the disk
+        # leak is 48 vault-copies per day (multi-GB per week on
+        # Render). Only temp dirs we created are eligible — never
+        # the baked-in image wiki or a WIKI_BRAIN_DIR override.
+        old_dir = WIKI_DIR
+        WIKI_DIR = new_dir
+        _engine = new_engine
+        try:
+            if old_dir.name.startswith("wiki-hydrated-") and old_dir.is_dir():
+                import shutil as _shutil
+                _shutil.rmtree(old_dir, ignore_errors=True)
+        except Exception:
+            pass
+        # A boot-time hydration failure (network blip) must not brand
+        # the service demo/baked-in forever — the refresh thread
+        # succeeding 30 minutes later IS hydration.
+        _WIKI_SOURCE = "hydrated"
+        log.info("[hydrate] refreshed vault index from GitHub (%d mtimes carried)", carried)
+        return {"refreshed": True, "pages": len(new_engine.pages), "previous_pages": current_count, "mtimes_carried": carried}
+    except Exception as exc:  # never kill the caller
+        return {"refreshed": False, "error": type(exc).__name__}
+
+
 def _start_rehydrate_thread() -> None:
     """Re-pull the vault periodically so a long-running cloud service reflects
     edits made through OTHER clients (direct GitHub edits, other sessions,
@@ -248,73 +326,10 @@ def _start_rehydrate_thread() -> None:
         import time as _time
         while True:
             _time.sleep(interval_min * 60)
-            try:
-                # Snapshot the write generation before the pull: a write landing
-                # mid-pull is not in the tarball, so swapping would drop it from
-                # the in-memory index until the next cycle — memory-first writes
-                # must not be undone by a wholesale engine swap.
-                try:
-                    import writer as _writer_mod
-                    gen_before = _writer_mod.write_generation()
-                except Exception:
-                    gen_before = None
-                new_dir = _hydrate_wiki_from_github()
-                if new_dir is not None:
-                    global WIKI_DIR, _engine, _WIKI_SOURCE
-                    new_engine = WikiEngine(new_dir)
-                    # Sanity floor: a refresh that loses more than half the vault
-                    # is upstream corruption or misconfiguration (wrong repo,
-                    # truncated archive), never a legitimate edit pattern — an
-                    # intentional mass delete lands at the next boot anyway.
-                    # Refuse the swap: stale-but-complete beats fresh-but-empty.
-                    current_count = len(_engine.pages) if _engine is not None else 0
-                    if current_count >= 20 and len(new_engine.pages) < current_count * 0.5:
-                        logging.getLogger("wiki-brain.hydrate").warning(
-                            "[hydrate] refresh REJECTED — new vault has %d pages vs current %d "
-                            "(>50%% loss). Serving existing index. If intentional, restart the service.",
-                            len(new_engine.pages), current_count,
-                        )
-                        import shutil as _shutil
-                        _shutil.rmtree(new_dir, ignore_errors=True)
-                        continue
-                    if gen_before is not None:
-                        try:
-                            if _writer_mod.write_generation() != gen_before:
-                                logging.getLogger("wiki-brain.hydrate").info(
-                                    "[hydrate] refresh SKIPPED — writes landed during the pull; "
-                                    "the snapshot is already stale. Next cycle picks everything up."
-                                )
-                                import shutil as _shutil
-                                _shutil.rmtree(new_dir, ignore_errors=True)
-                                continue
-                        except Exception:
-                            pass
-                    carried = _carry_forward_mtimes(WIKI_DIR, new_dir)
-                    # Retire the previous hydration snapshot — every cycle
-                    # extracts a full vault copy into a fresh mkdtemp, and /tmp
-                    # persists for the service lifetime: without cleanup the disk
-                    # leak is 48 vault-copies per day (multi-GB per week on
-                    # Render). Only temp dirs we created are eligible — never
-                    # the baked-in image wiki or a WIKI_BRAIN_DIR override.
-                    old_dir = WIKI_DIR
-                    WIKI_DIR = new_dir
-                    _engine = new_engine
-                    try:
-                        if old_dir.name.startswith("wiki-hydrated-") and old_dir.is_dir():
-                            import shutil as _shutil
-                            _shutil.rmtree(old_dir, ignore_errors=True)
-                    except Exception:
-                        pass
-                    # A boot-time hydration failure (network blip) must not brand
-                    # the service demo/baked-in forever — the refresh thread
-                    # succeeding 30 minutes later IS hydration.
-                    _WIKI_SOURCE = "hydrated"
-                    logging.getLogger("wiki-brain.hydrate").info(
-                        "[hydrate] refreshed vault index from GitHub (%d mtimes carried)", carried
-                    )
-            except Exception as exc:  # never kill the thread
+            outcome = _attempt_refresh()
+            if outcome.get("error"):
                 logging.getLogger("wiki-brain.hydrate").warning(
-                    "[hydrate] refresh failed (%s) — serving existing index", type(exc).__name__
+                    "[hydrate] refresh failed (%s) — serving existing index", outcome["error"]
                 )
 
     threading.Thread(target=_loop, daemon=True, name="wiki-rehydrate").start()
@@ -2626,6 +2641,30 @@ def _get_wiki_stats() -> dict[str, Any]:
         "total_size_kb": round(total_size / 1024, 1),
         "folders": [{"name": k, "page_count": v} for k, v in sorted(folders.items(), key=lambda x: x[1], reverse=True)]
     }
+
+
+@mcp_server.tool(structured_output=True, annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+async def refresh_wiki() -> str:
+    """Pull the latest vault from GitHub and reload the index, right now.
+
+    Use when the wiki was edited outside this session — the GitHub web UI,
+    another machine, another agent — and reads should reflect it immediately
+    instead of waiting for the periodic rehydrate cycle. Memory-first writes
+    are never lost: they are already on GitHub, so the pull includes them;
+    a write landing mid-pull skips the swap rather than dropping it.
+    Requires GITHUB_TOKEN + GITHUB_REPO. No-op safe: a corrupt or truncated
+    upstream snapshot is rejected (never swaps away half the vault)."""
+    if not _hydrate_enabled():
+        return "Refresh unavailable: no GITHUB_TOKEN/GITHUB_REPO configured — serving the local vault only."
+    outcome = await asyncio.to_thread(_attempt_refresh)
+    if outcome.get("refreshed"):
+        return (f"Refreshed from GitHub: {outcome['pages']} pages"
+                f" (was {outcome['previous_pages']}, {outcome['mtimes_carried']} unchanged mtimes carried).")
+    if outcome.get("skipped"):
+        return f"Refresh skipped: {outcome['skipped']} — the in-memory index is already newer. Try again in a few seconds."
+    if outcome.get("rejected"):
+        return f"Refresh REJECTED: {outcome['rejected']}. Serving the existing index."
+    return f"Refresh failed: {outcome.get('error', 'unknown error')} — serving the existing index."
 
 
 @mcp_server.tool(structured_output=True, annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))

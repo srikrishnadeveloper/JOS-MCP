@@ -25,6 +25,7 @@ import base64
 import logging
 import os
 import re
+import time
 import httpx
 import json
 import yaml
@@ -198,6 +199,7 @@ class GitHubWriter:
         self._client_loop: asyncio.AbstractEventLoop | None = None
         self._write_locks: dict[int, _ReentrantAsyncLock] = {}
         self._last_tip_sha: str | None = None
+        self._last_tip_at: float = 0.0  # time.monotonic() when the floor was set
 
     def _write_lock(self) -> _ReentrantAsyncLock:
         """One serialization point per event loop — concurrent write calls from
@@ -254,14 +256,49 @@ class GitHubWriter:
     # -------------------------------------------------------------------
 
     async def get_file(self, path: str) -> tuple[str, str] | None:
-        """Fetch file text + SHA. SHA is required for updates/deletes (optimistic locking)."""
+        """Fetch file text + SHA. SHA is required for updates/deletes (optimistic locking).
+
+        Staleness rule: a branch-ref 404 within seconds of our own write is
+        suspect — the contents API is served through eventually-consistent
+        replicas that can lag a just-landed commit (observed live 2026-12-19:
+        move-back committed, then update_page_meta's read hit a pre-move
+        replica and reported 'page not found' for a file that existed).
+        When the floor is fresh we fall back to reading at the immutable floor
+        commit: either the replica has that commit (correct answer) or it
+        404s/422s the ref itself, in which case we retry the branch read.
+        The floor expires after 120s — beyond replica-lag windows a 404 is
+        genuine (e.g. a concurrent delete) and must not be overridden."""
         client = await self._http_client()
         r = await self._api("GET", f"{self.base}/contents/{path}",
             params={"ref": self.branch},
             headers=self.headers,
             timeout=20,
         )
-        if r.status_code == 404:
+        floor = self._last_tip_sha
+        floor_fresh = bool(floor) and (time.monotonic() - self._last_tip_at) < 120
+        if r.status_code == 404 and floor_fresh:
+            for attempt in range(4):
+                fr = await self._api("GET", f"{self.base}/contents/{path}",
+                    params={"ref": floor},
+                    headers=self.headers,
+                    timeout=20,
+                )
+                if fr.status_code == 200:
+                    data = fr.json()
+                    content = base64.b64decode(data["content"]).decode("utf-8")
+                    return content, data["sha"]
+                # floor commit not yet on this replica — retry the branch read
+                await asyncio.sleep(0.6 * (attempt + 1))
+                r = await self._api("GET", f"{self.base}/contents/{path}",
+                    params={"ref": self.branch},
+                    headers=self.headers,
+                    timeout=20,
+                )
+                if r.status_code == 200:
+                    break
+            if r.status_code == 404:
+                return None
+        elif r.status_code == 404:
             return None
         if r.status_code >= 400:
             raise _github_api_error("GET", path, r)
@@ -442,6 +479,7 @@ class GitHubWriter:
             if recovered is not None:
                 if recovered["commit"]["sha"]:
                     self._last_tip_sha = recovered["commit"]["sha"]
+                    self._last_tip_at = time.monotonic()
                 log.warning("[writer] PUT %s transport-failed but content verified present — recovered as success", path)
                 return recovered
             raise
@@ -453,6 +491,7 @@ class GitHubWriter:
                 if recovered is not None:
                     if recovered["commit"]["sha"]:
                         self._last_tip_sha = recovered["commit"]["sha"]
+                        self._last_tip_at = time.monotonic()
                     log.warning("[writer] PUT %s failed %s but content verified present — recovered as success", path, r.status_code)
                     return recovered
             raise _github_api_error("PUT", path, r)
@@ -460,6 +499,7 @@ class GitHubWriter:
         _commit = data.get("commit") or {}
         if _commit.get("sha"):
             self._last_tip_sha = _commit["sha"]
+            self._last_tip_at = time.monotonic()
         # The exact payload just written IS the synchronous truth — GitHub's
         # contents API is eventually consistent for seconds after a write, so
         # callers re-reading immediately can receive pre-write content and bake
@@ -486,6 +526,7 @@ class GitHubWriter:
         _commit = data.get("commit") or {}
         if _commit.get("sha"):
             self._last_tip_sha = _commit["sha"]
+            self._last_tip_at = time.monotonic()
         return data
 
     # -------------------------------------------------------------------
@@ -987,6 +1028,7 @@ class GitHubWriter:
             if await self._ref_at(commit_sha):
                 log.warning("[writer] batch ref-advance transport-failed but ref verified at our commit — recovered as success")
                 self._last_tip_sha = commit_sha
+                self._last_tip_at = time.monotonic()
                 written_contents = {op["path"]: op.get("_final_content") for op in ops if op["action"] != "delete"}
                 return {"commit": {"sha": commit_sha, "html_url": self.base.replace("api.github.com/repos", "github.com") + f"/commit/{commit_sha}"}, "operations": len(ops), "written_contents": written_contents, "recovered": True}
             raise
@@ -997,12 +1039,14 @@ class GitHubWriter:
             # our own retried attempt colliding with the first, and the batch is live.
             if await self._ref_at(commit_sha):
                 self._last_tip_sha = commit_sha
+                self._last_tip_at = time.monotonic()
                 written_contents = {op["path"]: op.get("_final_content") for op in ops if op["action"] != "delete"}
                 return {"commit": {"sha": commit_sha, "html_url": self.base.replace("api.github.com/repos", "github.com") + f"/commit/{commit_sha}"}, "operations": len(ops), "written_contents": written_contents, "recovered": True}
             return await self.write_pages_atomic(ops, message=message, _attempt=_attempt + 1)
         if r.status_code >= 400:
             raise _github_api_error("PATCH", f"git/refs/heads/{self.branch}", r)
         self._last_tip_sha = commit_sha
+        self._last_tip_at = time.monotonic()
         written_contents = {op["path"]: op.get("_final_content") for op in ops if op["action"] != "delete"}
         return {"commit": {"sha": commit_sha, "html_url": self.base.replace("api.github.com/repos", "github.com") + f"/commit/{commit_sha}"}, "operations": len(ops), "written_contents": written_contents}
 

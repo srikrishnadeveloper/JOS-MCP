@@ -114,9 +114,16 @@ if _holders:
         print(f"HARNESS ERROR: port 8939 still held by pids {_still} — kill them and rerun")
         sys.exit(1)
 
+# stdout MUST NOT be a pipe nobody drains: the server logs every httpx request,
+# and once 64KB accumulates the pipe fills and the write blocks the entire event
+# loop mid-operation — the server freezes healthy-looking but dead (observed live
+# 2026-12-19: harness stuck after folder ops, py-spy showed the main thread
+# blocked in rich console _write_buffer inside httpx logging). A file drains
+# itself and keeps the log available for debugging.
+_server_log = open("/tmp/wiki-roundtrip-server.log", "w")
 proc = subprocess.Popen(
     [sys.executable, "server.py"],
-    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    stdout=_server_log, stderr=subprocess.STDOUT,
     env=env, cwd=os.path.dirname(os.path.abspath(__file__)),
     preexec_fn=os.setsid,
 )
@@ -350,6 +357,13 @@ async def run():
                 check("page resolvable by new alias", probe_stem in t, f"stem={probe_stem!r} present={probe_stem in t} resp={t[:90]!r}")
                 t, _ = await call("update_page_meta", {"name": probe_rel, "remove_tags": ["rt-meta-tag"]})
                 check("meta remove over wire", "metadata updated" in t.lower() or "no change" in t.lower(), t[:110])
+                # Title param — the exact surface the 2026-12-18/19 private-port
+                # incident broke (signature never written; unit suite green, wire
+                # caught it). Pinned here so no fork can regress it silently.
+                t, _ = await call("update_page_meta", {"name": probe_rel, "title": "RT Probe Title"})
+                check("meta title over wire", "error" not in t.lower()[:60] and "title" in t.lower(), t[:110])
+                t, _ = await call("read_page", {"name": probe_rel})
+                check("meta title visible after write", "RT Probe Title" in t, t[:110])
 
                 # 5f. FOLDER lifecycle — create/rename/delete atomically.
                 # Honest skip when the fork doesn't implement folder tools —
@@ -424,6 +438,18 @@ async def run():
                 check("github-side deletion confirmed", False, "file still exists on GitHub")
             except urllib.error.HTTPError as e:
                 check("github-side deletion confirmed", e.code == 404, f"unexpected {e.code}")
+
+            # 8. REFRESH — the manual reindex must succeed over the wire and the
+            #    rebuilt engine must stay coherent (search functional post-swap).
+            #    No probe-absence assertion here: codeload tarballs can lag the
+            #    delete by seconds, making that check flaky-by-construction.
+            t, _ = await call("refresh_wiki", {})
+            # This harness serves a local copy with WIKI_HYDRATE=0, so the tool
+            # correctly reports unavailable here — pin THAT (it must never raise
+            # or pretend). The hydrated path is wire-covered in test_refresh.py.
+            check("refresh_wiki over wire", "unavailable" in t.lower() or "refreshed" in t.lower() or "skipped" in t.lower(), t[:110])
+            t, _ = await call("search", {"query": "probe nonexistent zzqx"})
+            check("search coherent post-refresh", "error" not in t.lower()[:60], t[:100])
 
 try:
     asyncio.run(run())

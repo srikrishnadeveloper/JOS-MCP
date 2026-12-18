@@ -163,14 +163,13 @@ python mcp-server/test_server.py
 | `list_tags` | `move_page` |
 | `pages_by_tag` | `write_pages` (atomic batch) |
 | `recent_changes` | `ingest_url` (web → cited source page) |
-| `suggest_links` | `update_page_meta` (tags/aliases) |
+| `suggest_links` | `update_page_meta` (tags/aliases/title) |
 | `page_history` (git time-travel) | |
 | `read_page_version` | |
 | `page_diff` | |
-| `suggest_links` | |
 | `get_graph` | |
 | `open_questions` | |
-| `wiki_health_check` | |
+| `wiki_health_check` | `refresh_wiki` (pull latest from GitHub) |
 
 Resources: `wiki://index`, `wiki://status`, and `wiki://page/{name}` — any page
 addressable as a first-class MCP resource. Prompts: schema-conformant page

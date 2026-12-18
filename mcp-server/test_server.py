@@ -737,6 +737,13 @@ Body text
     test("demo markers surfaced (expected in demo wiki)", "demo marker" in report)
     test("report passes through redaction boundary", isinstance(report, str) and len(report) < 12000)
 
+    # refresh_wiki: without write credentials the tool must degrade gracefully —
+    # never raise, never pretend it refreshed.
+    import asyncio as _a
+    _rw = _a.run(srv_health.refresh_wiki())
+    test("refresh_wiki unconfigured degrades gracefully", "unavailable" in _rw.lower() or "refreshed" in _rw.lower() or "skipped" in _rw.lower() or "failed" in _rw.lower(), _rw[:90])
+    test("refresh_wiki never raises", isinstance(_rw, str) and len(_rw) > 10)
+
 
     print("\n23. Atomic folder rename (git-data API)")
     import writer as wmod
@@ -1662,6 +1669,60 @@ Body text
             test("batch ref-advance failure with ref elsewhere still raises", True, "")
         _r = asyncio.run(_fake_batch_writer(True, "ok").write_pages_atomic([dict(o) for o in _ops]))
         test("batch normal path unaffected", _r.get("operations") == 1 and "recovered" not in _r, repr(_r)[:80])
+
+        # get_file staleness-floor pins — the 2026-12-19 move-back phantom-404:
+        # branch-ref contents reads are not freshness-protected, so a read
+        # seconds after our own write can hit a pre-write replica and report
+        # a file that exists as absent.
+        import time as _time_mod
+        def _fake_getfile_writer(floor_live, branch_statuses):
+            w = _GW.__new__(_GW)
+            w.branch = "main"
+            w.base = "https://api.github.com/repos/x/y"
+            w.headers = {}
+            w._write_locks = {}
+            w._last_tip_sha = "floorsha456" if floor_live else None
+            w._last_tip_at = _time_mod.monotonic() if floor_live else 0.0
+            state = {"branch_calls": 0}
+            async def fake_api(method, url, params=None, **kw):
+                if method == "GET" and "/contents/" in url:
+                    ref = (params or {}).get("ref", "")
+                    if ref == "floorsha456":
+                        return _FakeResp(200, {"content": _b64.b64encode(b"floor content").decode(), "sha": "sha1"})
+                    state["branch_calls"] += 1
+                    idx = min(state["branch_calls"] - 1, len(branch_statuses) - 1)
+                    st = branch_statuses[idx]
+                    if st == 200:
+                        return _FakeResp(200, {"content": _b64.b64encode(b"branch content").decode(), "sha": "sha2"})
+                    return _FakeResp(st, text="nf")
+                return _FakeResp(404, text="nf")
+            w._api = fake_api
+            async def fake_client():
+                return None
+            w._http_client = fake_client
+            return w, state
+
+        # 1. branch 404 + fresh floor + floor readable → floor content wins
+        w, st = _fake_getfile_writer(True, [404])
+        _r = asyncio.run(w.get_file("wiki/x.md"))
+        test("get_file branch-404 falls back to fresh floor commit", _r is not None and _r[0] == "floor content", repr(_r)[:70])
+        # 2. no floor → 404 is final immediately (one call only — no retry cost)
+        w, st = _fake_getfile_writer(False, [404])
+        _r = asyncio.run(w.get_file("wiki/x.md"))
+        test("get_file 404 without floor returns None fast", _r is None and st["branch_calls"] == 1, f"calls={st['branch_calls']}")
+        # 3. floor present but file genuinely absent there too → None after retries
+        #    (floor read 404s because the fake only serves floorsha for the exact ref — use absent path)
+        w, st = _fake_getfile_writer(True, [404, 404, 404, 404, 404])
+        async def floor_also_404(method, url, params=None, **kw):
+            return _FakeResp(404, text="nf")
+        w._api = floor_also_404
+        _r = asyncio.run(w.get_file("wiki/x.md"))
+        test("get_file floor-and-branch both absent still None", _r is None, repr(_r)[:60])
+        # 4. floor expired (>120s old) → no fallback, None fast
+        w, st = _fake_getfile_writer(True, [404])
+        w._last_tip_at = _time_mod.monotonic() - 200
+        _r = asyncio.run(w.get_file("wiki/x.md"))
+        test("get_file expired floor not consulted", _r is None and st["branch_calls"] == 1, f"calls={st['branch_calls']}")
     finally:
         _wmod.asyncio.sleep = _orig_sleep
 
