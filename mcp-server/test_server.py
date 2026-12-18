@@ -650,6 +650,22 @@ Body text
     test("resource output passes redaction", "sk-" not in srv_res.resource_page("task-tracker"))
 
 
+    print("\n26. Workflow prompts")
+    import server as srv_prompts
+    cp = srv_prompts.prompt_create_page("Test Topic", "projects")
+    test("create prompt embeds topic", "Test Topic" in cp and "projects/" in cp)
+    test("create prompt enforces schema", "frontmatter" in cp.lower() and "wikilink" in cp.lower())
+    ing = srv_prompts.prompt_ingest_source("raw/export.zip")
+    test("ingest prompt embeds source", "raw/export.zip" in ing)
+    test("ingest prompt keeps sources immutable", "immutable" in ing)
+    ans = srv_prompts.prompt_answer_question("q?")
+    test("answer prompt forbids invention", "never invent" in ans)
+    maint = srv_prompts.prompt_wiki_maintenance()
+    test("maintenance prompt is verify-first", "wiki_health_check" in maint)
+    ns = srv_prompts.prompt_notion_sync()
+    test("notion prompt is dry-run-first", "dry" in ns.lower())
+
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0

@@ -1211,6 +1211,93 @@ async def resource_status() -> str:
 
 
 # ---------------------------------------------------------------------------
+# Prompts — curated workflow templates (the third MCP primitive)
+#
+
+
+@mcp_server.prompt(
+    title="Create a schema-conformant wiki page",
+    description="Guidance for creating a page that follows the wiki schema in CLAUDE.md — frontmatter, wikilinks, citations.",
+)
+def prompt_create_page(topic: str, folder: str = "topics") -> str:
+    """Template for well-formed page creation."""
+    return f"""Create a wiki page about **{topic}** in the `{folder}/` folder, following the wiki schema exactly:
+
+1. **Frontmatter** — yaml with title, tags (list), created/updated (YYYY-MM-DD today), sources.
+2. **Structure** — `# Title` first line, then sections with `##` headings. Lead with a one-line summary.
+3. **Cross-references** — link related entities with `[[Page Name]]` wikilinks; create stubs for important new entities.
+4. **Citations** — `(Source: filename)` for anything traceable to a raw source.
+5. **Uncertainty** — flag open questions with `> [!question]` callouts.
+
+Use the `create_page` tool. Afterward, update `wiki/index.md` if the page is a major entry point, and keep the changelog habit: append to `wiki/changelog.md`."""
+
+
+@mcp_server.prompt(
+    title="Ingest a raw source into the wiki",
+    description="Full ingest workflow — read source, summarize, update entity pages, index and changelog.",
+)
+def prompt_ingest_source(source_path: str) -> str:
+    """Template for the CLAUDE.md ingest workflow."""
+    return f"""Ingest the raw source at `{source_path}` into the wiki, following the schema workflow:
+
+1. **Read** the source completely — never modify it (raw sources are immutable).
+2. **Summarize** into `wiki/sources/` if the source is substantial.
+3. **Update related pages** — find affected entities with `search_pages`, extend them rather than duplicating.
+4. **Create entity pages** for new people, projects, or concepts that appear.
+5. **Cross-link** everything with `[[wikilinks]]` in both directions where sensible.
+6. **Update** `wiki/index.md` (if the source changes the wiki's map) and append to `wiki/changelog.md`.
+
+Prefer depth over breadth. Flag anything uncertain with `> [!question]`."""
+
+
+@mcp_server.prompt(
+    title="Review wiki health and fix issues",
+    description="Runs the health check and guides repair of broken links, malformed frontmatter, and duplicates.",
+)
+def prompt_wiki_maintenance() -> str:
+    """Template for a maintenance pass."""
+    return """Perform a wiki maintenance pass:
+
+1. Run `wiki_health_check` and triage every reported issue.
+2. **Broken wikilinks** — search for the intended target with `search_pages`; fix the link or create the missing stub page.
+3. **Malformed frontmatter** — correct yaml to the schema (title, tags, created, updated, sources).
+4. **Duplicate pages** — merge content into the canonical page, redirect or delete the copy with `delete_page` (destructive — confirm which is canonical first).
+5. Verify with `wiki_health_check` again — every fix must reduce the issue count, never introduce new ones."""
+
+
+@mcp_server.prompt(
+    title="Answer from the wiki with citations",
+    description="Search-first question answering — every claim traceable to a wiki page.",
+)
+def prompt_answer_question(question: str) -> str:
+    """Template for grounded question answering."""
+    return f"""Answer this question using the wiki as the source of truth: **{question}**
+
+Method:
+1. `search_pages` for the key entities and terms in the question.
+2. `read_page` the most relevant hits — follow their `[[wikilinks]]` for context.
+3. Answer ONLY what the wiki supports. Cite pages as [[Page Name]] inline.
+4. If the wiki doesn't cover it, say so explicitly — never invent content. Suggest what source would need to be ingested to answer it.
+5. If the answer reveals stale or contradictory wiki content, flag it with the specific pages involved."""
+
+
+@mcp_server.prompt(
+    title="Sync wiki with Notion",
+    description="Guided Notion mirror setup and sync — dry-run first.",
+)
+def prompt_notion_sync(direction: str = "both") -> str:
+    """Template for the Notion mirror workflow."""
+    return f"""Sync the wiki with the Notion mirror (direction: {direction}):
+
+1. Run `notion_sync_status` first — if not configured, guide the user to set NOTION_TOKEN and NOTION_DATABASE_ID per docs/NOTION.md.
+2. Always dry-run before applying: `sync_wiki_to_notion` / `sync_notion_to_wiki` with dry_run=true, review the planned changes.
+3. Apply only after reviewing the dry-run output.
+4. Content flows through the privacy boundary in both directions — private wiki pages never leave the local vault.
+
+Remember: the wiki is the source of truth for structure; Notion is a viewing/editing mirror."""
+
+
+# ---------------------------------------------------------------------------
 # Write tools — GitHub-backed (optional; require GITHUB_TOKEN + GITHUB_REPO)
 #
 # Every write follows the same pattern:
