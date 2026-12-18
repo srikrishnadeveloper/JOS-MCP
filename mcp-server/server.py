@@ -3339,8 +3339,28 @@ async def write_pages(ops: list[dict], reason: str = "") -> str:
             except OSError:
                 pass
 
+    # Notion mirror propagation — same staleness class as single writes:
+    # a batch that never reaches Notion silently desyncs the mirror.
+    notion_note = ""
+    if delete_file_if_configured is not None or push_file_if_configured is not None:
+        notes = []
+        for entry in normalized:
+            rel = entry["path"]
+            try:
+                if entry["action"] == "delete":
+                    if delete_file_if_configured is not None:
+                        await delete_file_if_configured(rel)
+                else:
+                    note = await _maybe_notion_push(rel)
+                    if note:
+                        notes.append(note)
+            except Exception:
+                log.exception("[notion] batch propagation failed for %s", rel)
+        if notes:
+            notion_note = "\n" + "; ".join(sorted(set(notes)))
+
     commit_url = result.get("commit", {}).get("html_url", "")
-    return f"Batch write applied: {result.get('operations', len(ops))} operation(s) in one atomic commit.\n{commit_url}"
+    return f"Batch write applied: {result.get('operations', len(ops))} operation(s) in one atomic commit.\n{commit_url}{notion_note}"
 
 
 @mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=True))

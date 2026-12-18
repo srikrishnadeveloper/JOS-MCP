@@ -1237,6 +1237,8 @@ Body text
     test("rename_page propagates notion (push new path)", "_maybe_notion_push" in _rb, "mirror staleness regression")
     _db = _tool_body("delete_folder")
     test("delete_folder propagates notion per page", "delete_file_if_configured" in _db, "mirror staleness regression")
+    _wb = src[src.find("async def write_pages"):][:5200]
+    test("write_pages propagates notion per op", "_maybe_notion_push" in _wb and "delete_file_if_configured" in _wb, "mirror staleness regression")
     _mb = _tool_body("move_page")
     test("move_page delegates to rename_page", "rename_page" in _mb, "delegation broken")
 
