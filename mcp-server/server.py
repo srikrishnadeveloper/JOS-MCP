@@ -1164,6 +1164,8 @@ mcp_server = FastMCP(
         "read tools: read_page (single page), read_pages (batch up to 10 pages in "
         "one call — use when you need several pages), get_backlinks (what links to "
         "a page), get_status, list_pages, list_folders, get_people, get_stats. "
+        "Large pages: read_page(offset, limit) pages through big transcripts "
+        "line-windowed; has_more tells you when to continue. "
         "NAVIGATE by structure: list_tags + pages_by_tag explore topic clusters, "
         "get_graph exports the wikilink graph, suggest_links finds unlinked "
         "mentions. ORIENT temporally: recent_changes shows what changed in the "
@@ -1324,11 +1326,15 @@ def fetch(id: str) -> dict[str, Any]:
     structured_output=True,
     annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
 )
-def read_page(name: str) -> dict[str, Any]:
+def read_page(name: str, offset: int = 0, limit: int = 0) -> dict[str, Any]:
     """Read a specific wiki page by name, title, or alias.
 
     Args:
         name: Page identifier — stem (e.g., 'profile'), title ('Device Setup'), or alias ('Lovable Projects')
+        offset: First body line to return, 0-based (default 0). Large transcript
+                pages exceed any single response — page through them in windows.
+        limit: Maximum body lines to return; 0 means no line limit (subject to
+               the per-response character cap either way).
     """
     engine = _get_engine()
     page = engine.get_page(name)
@@ -1376,7 +1382,17 @@ def read_page(name: str) -> dict[str, Any]:
             "summary": placeholder, "private": True,
         }
 
-    body = sanitize.redact(_truncate(page.body, max_chars=MAX_RESPONSE_CHARS))
+    offset = max(int(offset or 0), 0)
+    limit = max(int(limit or 0), 0)
+    lines = page.body.split("\n")
+    total_lines = len(lines)
+    end = (offset + limit) if limit else total_lines
+    window_lines = lines[offset:end]
+    windowed = offset > 0 or end < total_lines
+    window_text = "\n".join(window_lines)
+    body = sanitize.redact(_truncate(window_text, max_chars=MAX_RESPONSE_CHARS))
+    truncated_chars = len(body) < len(sanitize.redact(window_text))
+    has_more = end < total_lines or truncated_chars
     summary = (
         f"# {page.title}\n"
         f"**File:** `{page.folder}/{page.stem}.md` · **Size:** {page.size:,} bytes · "
@@ -1393,6 +1409,10 @@ def read_page(name: str) -> dict[str, Any]:
         "aliases": list(page.aliases or []),
         "size_kb": round(page.size / 1024, 1),
         "summary": summary,
+        "total_lines": total_lines,
+        "offset": offset,
+        "lines_returned": len(window_lines),
+        "has_more": has_more,
     }
 
 
