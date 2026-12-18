@@ -1,0 +1,147 @@
+"""Credentialed write round-trip over the REAL wire protocol — the final link.
+
+Every other layer was verified: unit pins, hostile fuzz, uncredentialed wire
+graceful-fail. What none of those prove: a write issued by a real MCP client
+over HTTP actually lands in GitHub, reads back correctly, and deletes cleanly.
+This test drives the full mutation lifecycle against the live API:
+
+    create_page → append_to_page → remove_lines → delete_page
+
+each step verified by reading back through the same wire. Requires:
+    GH_WRITE_TOKEN  — fine-grained PAT with Contents RW on the target repo
+    GH_TARGET_REPO  — owner/repo (default: srikrishnadeveloper/JOS, private vault
+                      used as scratchpad — probe is always deleted)
+Skips cleanly without credentials so CI never fails on it.
+Run: GH_WRITE_TOKEN=... python test_write_roundtrip.py
+"""
+import subprocess, sys, time, os, signal, asyncio, shutil, tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+TOKEN = os.environ.get("GH_WRITE_TOKEN") or os.environ.get("GITHUB_TOKEN")
+REPO = os.environ.get("GH_TARGET_REPO", "srikrishnadeveloper/JOS")
+
+if not TOKEN:
+    print("SKIP: GH_WRITE_TOKEN unset — credentialed round-trip untestable")
+    sys.exit(0)
+
+tmp = tempfile.mkdtemp()
+wiki_copy = os.path.join(tmp, "wiki")
+shutil.copytree(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "wiki"), wiki_copy)
+
+env = dict(os.environ)
+env["MCP_TRANSPORT"] = "streamable-http"
+env["MCP_API_KEY"] = "test-key-32-chars-minimum-length-xx"
+env["PORT"] = "8939"
+env["WIKI_BRAIN_DIR"] = wiki_copy
+env["GITHUB_TOKEN"] = TOKEN
+env["GITHUB_REPO"] = REPO
+
+proc = subprocess.Popen(
+    [sys.executable, "server.py"],
+    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    env=env, cwd=os.path.dirname(os.path.abspath(__file__)),
+    preexec_fn=os.setsid,
+)
+time.sleep(4)
+
+PASS = FAIL = 0
+def check(name, cond, detail=""):
+    global PASS, FAIL
+    if cond: PASS += 1; print(f"  OK  {name}")
+    else: FAIL += 1; print(f"  FAIL {name} {detail}")
+
+probe_stem = f"probe-roundtrip-{int(time.time())}"
+probe_rel = f"probe-rt/{probe_stem}"
+MARK1 = "ROUNDTRIPMARKER-ALPHA"
+MARK2 = "ROUNDTRIPMARKER-BRAVO"
+
+async def run():
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamablehttp_client
+    headers = {"Authorization": "Bearer test-key-32-chars-minimum-length-xx"}
+    async with streamablehttp_client("http://127.0.0.1:8939/mcp", headers=headers) as (read, write, _):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+
+            async def call(tool, args):
+                r = await session.call_tool(tool, args)
+                return (r.content[0].text if r.content else ""), r
+
+            try:
+                # 1. CREATE over the wire
+                t, _ = await call("create_page", {
+                    "folder": "probe-rt", "name": probe_stem,
+                    "content": f"Probe page.\n\n{MARK1} line one.\n",
+                    "title": "Roundtrip Probe",
+                })
+                check("create_page over wire", "http" in t or probe_stem in t, t[:100])
+
+                # 2. READ BACK over the wire — content must be live
+                await asyncio.sleep(2)
+                t, _ = await call("read_page", {"name": probe_rel})
+                check("create visible in read-back", MARK1 in t, t[:100])
+
+                # 3. APPEND over the wire
+                t, _ = await call("append_to_page", {
+                    "name": probe_rel, "content": f"{MARK2} line two.",
+                })
+                check("append_to_page over wire", "http" in t or "ppend" in t.lower(), t[:100])
+
+                await asyncio.sleep(2)
+                t, _ = await call("read_page", {"name": probe_rel})
+                check("append visible in read-back", MARK2 in t and MARK1 in t, t[:100])
+
+                # 4. REMOVE_LINES over the wire — granular deletion
+                t, _ = await call("remove_lines", {
+                    "name": probe_rel, "block": f"{MARK2} line two.",
+                })
+                check("remove_lines over wire", "emoved" in t or "http" in t, t[:120])
+
+                await asyncio.sleep(2)
+                t, _ = await call("read_page", {"name": probe_rel})
+                check("removal visible — marker gone", MARK2 not in t, t[:120])
+                check("removal surgical — original kept", MARK1 in t, t[:120])
+
+                # 5. NEGATIVE: remove_lines absent block fails closed
+                t, _ = await call("remove_lines", {
+                    "name": probe_rel, "block": "NEVERPRESENTLINE-ZZZ",
+                })
+                check("absent block refuses (nothing removed)", "not found" in t.lower() or "nothing removed" in t.lower(), t[:120])
+
+            finally:
+                # 6. DELETE — cleanup is unconditional
+                t, _ = await call("delete_page", {"name": probe_rel, "reason": "roundtrip probe cleanup", "force": True})
+                check("delete_page cleanup", "http" in t or "elet" in t.lower(), t[:100])
+
+            await asyncio.sleep(2)
+            t, _ = await call("read_page", {"name": probe_rel})
+            check("deletion visible — page gone", MARK1 not in t and ("not found" in t.lower() or "error" in t.lower() or "no page" in t.lower()), t[:100])
+
+            # 7. INVERSE-CONTROL: verify against the GitHub API directly —
+            #    wire-level reads could be served from stale in-memory state
+            import urllib.request, json as j
+            req = urllib.request.Request(
+                f"https://api.github.com/repos/{REPO}/contents/wiki/probe-rt/{probe_stem}.md",
+                headers={"Authorization": f"Bearer {TOKEN}", "Accept": "application/vnd.github+json"},
+            )
+            try:
+                urllib.request.urlopen(req, timeout=15)
+                check("github-side deletion confirmed", False, "file still exists on GitHub")
+            except urllib.error.HTTPError as e:
+                check("github-side deletion confirmed", e.code == 404, f"unexpected {e.code}")
+
+try:
+    asyncio.run(run())
+except Exception as e:
+    print("HARNESS ERROR:", repr(e)[:300])
+    FAIL += 1
+finally:
+    try:
+        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+    except Exception:
+        pass
+    shutil.rmtree(tmp, ignore_errors=True)
+
+print(f"\nWRITE ROUNDTRIP: {PASS}/{PASS+FAIL} passed" + (" — ALL GREEN" if FAIL == 0 else f" — {FAIL} FAILURES"))
+sys.exit(1 if FAIL else 0)
