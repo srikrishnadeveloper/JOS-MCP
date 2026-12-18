@@ -1,10 +1,13 @@
 ---
-created_at: 2026-12-18T06:12:47Z
-updated_at: 2026-12-18T06:12:47Z
-word_count: 6
-char_count: 45
+created_at: 2026-12-18 06:12:47+00:00
+updated_at: '2026-12-18T06:12:48Z'
+word_count: 9
+char_count: 64
 heading_count: 0
-wikilinks: ["profile"]
-summary: "Integration scratch content with profile link."
+wikilinks:
+- profile
+summary: Integration scratch content with profile link.
 ---
 Integration scratch content with [[profile]] link.
+
+appended section text
