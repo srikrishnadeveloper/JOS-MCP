@@ -1289,7 +1289,7 @@ Body text
     # 54. Time-travel privacy-first ordering: the privacy gate must precede the
     #     credentials check — otherwise wire probes are vacuous AND private
     #     pages trigger network calls they never should.
-    for _tn in ("page_history", "read_page_version"):
+    for _tn in ("page_history", "read_page_version", "page_diff"):
         _ti = _src.find(f"async def {_tn}(")
         _tj = _src.find("\n@mcp_server.tool", _ti + 20)
         _tb = _src[_ti:_tj if _tj != -1 else len(_src)]
@@ -1303,7 +1303,7 @@ Body text
     import asyncio as _a55
     _registered = sorted(t.name for t in _a55.run(srv.mcp_server.list_tools()))
     _expected = ["search", "fetch", "read_page", "read_pages", "list_pages", "recent_changes",
-                 "page_history", "read_page_version", "get_backlinks", "suggest_links",
+                 "page_history", "read_page_version", "page_diff", "get_backlinks", "suggest_links",
                  "create_page", "update_page", "append_to_page", "remove_lines", "delete_page"]
     _missing = [t for t in _expected if t not in _registered]
     test("tool registry complete — no decorator-eaten tools", not _missing, f"missing: {_missing}")

@@ -110,6 +110,7 @@ async def run():
                 # PAST content is just as private as its present
                 ("page_history", {"name": "probe-secret"}),
                 ("read_page_version", {"name": "probe-secret", "sha": "abc123"}),
+                ("page_diff", {"name": "probe-secret", "sha": "abc123"}),
             ]:
                 t, r = await call(tool, args)
                 # Vacuous-pass guard: an unregistered/broken tool errors out, and
@@ -131,7 +132,7 @@ async def run():
                     leak_detail = f"{tool} leaked the page NAME"
                 if leak_detail:
                     break
-            check("privacy boundary holds over the wire (17 probe vectors)", leak_free, leak_detail)
+            check("privacy boundary holds over the wire (18 probe vectors)", leak_free, leak_detail)
             t, _ = await call("suggest_links", {"name": "profile"})
             check("suggest_links works", len(t) > 10)
             t, _ = await call("get_graph", {"focus": "profile"})
@@ -160,6 +161,7 @@ async def run():
                 # time-travel reads need the same GitHub creds — graceful without
                 ("page_history", {"name": "profile"}),
                 ("read_page_version", {"name": "profile", "sha": "abc123"}),
+                ("page_diff", {"name": "profile", "sha": "abc123"}),
             ]:
                 try:
                     t, r = await call(tool, args)

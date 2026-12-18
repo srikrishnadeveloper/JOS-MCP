@@ -160,6 +160,7 @@ python mcp-server/test_server.py
 | `recent_changes` | |
 | `page_history` (git time-travel) | |
 | `read_page_version` | |
+| `page_diff` | |
 | `suggest_links` | |
 | `get_graph` | |
 | `open_questions` | |
@@ -175,7 +176,7 @@ rewrites inbound `[[wikilinks]]` in the same commit; deleting a linked page
 requires `force`. Empty or drastically shrinking writes are refused.
 
 Time-travel: the wiki is git-backed, so `page_history` lists a page's commits
-and `read_page_version` reads it at any commit — agents can answer "what did
+`read_page_version` reads it at any commit, and `page_diff` shows exactly what changed — agents can answer "what did
 this say before" and "when did this change" precisely.
 
 `search` + `fetch` are the [OpenAI MCP connector pair](docs/CHATGPT.md): ChatGPT

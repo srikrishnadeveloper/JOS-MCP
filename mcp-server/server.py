@@ -1129,8 +1129,9 @@ mcp_server = FastMCP(
         "mentions. ORIENT temporally: recent_changes shows what changed in the "
         "last days — call it at session start instead of re-reading everything. "
         "TIME-TRAVEL: page_history lists a page's git commits (when/why it "
-        "changed), read_page_version reads the page at any commit — use when the "
-        "user asks what something said before or when it changed. "
+        "changed), read_page_version reads the page at any commit, page_diff "
+        "shows exactly what changed since a commit — use when the user asks "
+        "what something said before or what changed. "
         "wiki_health_check reports structural problems.\n\n"
         "WRITE to the wiki when the user says things like 'add this', 'update', "
         "'remember this in my wiki', 'save this'. Use create_folder for a new "
@@ -1802,6 +1803,58 @@ async def read_page_version(name: str, sha: str) -> str:
         return f"No version of `{rel}` at `{sha}` — the page may not have existed yet, or the sha is wrong."
     redacted = sanitize.redact(content)
     return _truncate(f"# {page.title} @ {sha[:10]}\n\n{redacted}", max_chars=MAX_RESPONSE_CHARS)
+
+
+@mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
+async def page_diff(name: str, sha: str) -> str:
+    """Diff a wiki page's past version against its current content — what changed.
+
+    Args:
+        name: Page identifier — stem, title, or alias.
+        sha:  Commit sha from page_history to compare against the present.
+
+    Returns a unified diff (truncated for very large changes). The precise
+    answer to 'what changed about X' — pair with page_history.
+    """
+    engine = _get_engine()
+    page = engine.get_page(name)
+    if not page:
+        return f"Page not found: {name}"
+    if sanitize.is_private(page):
+        return sanitize.private_placeholder(page)
+    writer, err = _require_writer()
+    if err:
+        return err
+    if not sha or not sha.strip():
+        return "Error: sha is required — call page_history first to list commits."
+    rel = _rel_path_for(page)
+    try:
+        old_content = await writer.get_file_at_ref(rel, sha.strip())
+    except GitHubWriteError as e:
+        return f"Error: {e}"
+    if old_content is None:
+        return f"No version of `{rel}` at `{sha}` — the page may not have existed yet."
+    # Current content: GitHub is authoritative (in-memory may lag other clients)
+    try:
+        current = await writer.get_file(rel)
+    except GitHubWriteError as e:
+        return f"Error: {e}"
+    if current is None:
+        return f"`{rel}` no longer exists on GitHub — deleted since `{sha[:10]}`."
+    new_content, _sha = current
+    if old_content == new_content:
+        return f"No changes to `{page.stem}` since `{sha[:10]}` — content identical."
+    import difflib
+    diff = list(difflib.unified_diff(
+        old_content.splitlines(), new_content.splitlines(),
+        fromfile=f"{page.stem}@{sha[:10]}", tofile=f"{page.stem}@current",
+        lineterm="", n=2,
+    ))
+    added = sum(1 for l in diff if l.startswith("+") and not l.startswith("+++"))
+    removed = sum(1 for l in diff if l.startswith("-") and not l.startswith("---"))
+    header = f"**Diff of `{page.stem}`** — {sha[:10]} → current: +{added}/−{removed} lines\n\n```diff\n"
+    body = "\n".join(sanitize.redact(l) for l in diff)
+    return _truncate(header + body + "\n```", max_chars=MAX_RESPONSE_CHARS)
 
 
 @mcp_server.tool(
