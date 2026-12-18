@@ -1277,13 +1277,29 @@ def _page_id(page: "WikiPage") -> str:
     return page.stem
 
 
+_citation_branch_cache: str | None = None
+
+def _citation_branch(repo: str) -> str:
+    """Branch for citation links — resolved from the repo's actual default, never
+    guessed: a hardcoded 'main' 404s every citation for master-default vaults."""
+    global _citation_branch_cache
+    if _citation_branch_cache is None:
+        try:
+            from writer import _resolve_default_branch  # type: ignore
+            token = os.environ.get("GITHUB_TOKEN", "").strip()
+            _citation_branch_cache = _resolve_default_branch(token, repo, "main")
+        except Exception:
+            _citation_branch_cache = "main"
+    return _citation_branch_cache
+
+
 def _page_url(page: "WikiPage") -> str:
     """Canonical URL for ChatGPT citations. Points at the source markdown on GitHub
     when GITHUB_REPO is configured; otherwise a stable wiki:// reference."""
     rel = f"{page.stem}.md" if (not page.folder or page.folder == "root") else f"{page.folder}/{page.stem}.md"
     repo = os.environ.get("GITHUB_REPO", "").strip()
     if repo:
-        branch = (os.environ.get("GITHUB_BRANCH", "main").strip() or "main")
+        branch = os.environ.get("GITHUB_BRANCH", "").strip() or _citation_branch(repo)
         return f"https://github.com/{repo}/blob/{branch}/wiki/{rel}"
     return f"wiki://{rel}"
 
