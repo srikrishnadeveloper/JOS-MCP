@@ -1366,6 +1366,11 @@ def _update_meta_on_write(current_fm_text: str, new_body: str) -> str:
     data["heading_count"] = meta["heading_count"]
     if meta["wikilinks"]:
         data["wikilinks"] = meta["wikilinks"][:20]
+    else:
+        # non-update when empty would leave the STALE list in place — a page
+        # whose links were all edited out would carry phantom link metadata
+        # (same disease as the summary staleness fixed below, one gate earlier)
+        data.pop("wikilinks", None)
     # The summary describes the body — after a full replace the old sentence is
     # stale metadata masquerading as current (caught by live integration test:
     # 'old body gone' failed because the summary still quoted it).
