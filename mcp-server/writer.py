@@ -1031,6 +1031,10 @@ def _update_meta_on_write(current_fm_text: str, new_body: str) -> str:
             data[key] = value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     data["updated_at"] = now_iso
+    # Schema harmonization: the vault convention is `updated: YYYY-MM-DD` (per
+    # CLAUDE.md) but the writer only maintained the timestamp field — pages
+    # carried a stale schema date beside a fresh timestamp. Maintain both.
+    data["updated"] = now_iso[:10]
     data["word_count"] = meta["word_count"]
     data["char_count"] = meta["char_count"]
     data["heading_count"] = meta["heading_count"]
