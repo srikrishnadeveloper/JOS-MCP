@@ -3683,7 +3683,13 @@ async def ingest_url(url: str, folder: str = "sources", name: str = "", title: s
 
     markdown = markdown.strip()
     if len(markdown) > max_chars:
-        markdown = markdown[:max_chars] + "\n\n*[truncated at ingestion — see the source URL for the full text]*"
+        # cut at the last paragraph boundary within budget so ingested pages
+        # don't end mid-word/mid-sentence; fall back to a hard cut when the
+        # source has no paragraph structure inside the window
+        cut = markdown.rfind("\n\n", 0, max_chars)
+        if cut < max_chars // 2:
+            cut = max_chars
+        markdown = markdown[:cut].rstrip() + "\n\n*[truncated at ingestion — see the source URL for the full text]*"
     if not markdown:
         return "Error: the page contained no extractable content."
 
