@@ -39,6 +39,9 @@ jobs:
       - name: Run HTTP transport integration test
         run: python mcp-server/test_http_integration.py
 
+      - name: Run stdio transport integration test
+        run: python mcp-server/test_stdio.py
+
       - name: Run abuse-control integration test
         run: python mcp-server/test_abuse_controls.py
 
