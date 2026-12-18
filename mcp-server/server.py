@@ -109,6 +109,9 @@ def _demo_fingerprint(wiki_dir) -> bool:
         return False
 
 
+_HYDRATE_ERROR: str | None = None
+
+
 def _hydrate_enabled() -> bool:
     """Opt-out hydration: active whenever write credentials exist, unless
     WIKI_HYDRATE=0 explicitly. Serving the fictional demo vault while writing
@@ -132,6 +135,7 @@ def _hydrate_wiki_from_github() -> "Path | None":
     """
     import logging as _logging
     log = _logging.getLogger("wiki-brain.hydrate")
+    global _HYDRATE_ERROR
     if not _hydrate_enabled():
         return None
     repo = os.environ.get("GITHUB_REPO", "").strip()
@@ -179,12 +183,18 @@ def _hydrate_wiki_from_github() -> "Path | None":
                     os.utime(target, (member.mtime, member.mtime))
                 extracted += 1
         if extracted == 0:
+            _HYDRATE_ERROR = f"repo {repo} contained no wiki/*.md"
             log.warning("[hydrate] repo %s contained no wiki/*.md — using baked-in wiki", repo)
             return None
+        _HYDRATE_ERROR = None  # success clears any earlier transient failure
         log.info("[hydrate] pulled %d wiki pages from %s@%s", extracted, repo, default_branch)
         return dest
     except Exception as exc:
-        log.warning("[hydrate] failed (%s: %s) — using baked-in wiki", type(exc).__name__, exc)
+        # error class + message only — urllib/httpx errors never echo auth headers,
+        # but strip anything resembling a token defensively before exposing it.
+        msg = re.sub(r"(ghp|github_pat)_[A-Za-z0-9_]+", "[redacted]", str(exc))[:200]
+        _HYDRATE_ERROR = f"{type(exc).__name__}: {msg}"
+        log.warning("[hydrate] failed (%s) — using baked-in wiki", _HYDRATE_ERROR)
         return None
 
 
@@ -947,6 +957,11 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
                     os.environ.get("GITHUB_TOKEN", "").strip()
                     and os.environ.get("GITHUB_REPO", "").strip()
                 ),
+                # Why hydration failed when it did — the difference between
+                # "demo because no creds" (fix: env) and "demo despite creds"
+                # (fix: whatever this says). Null when hydration succeeded or
+                # was never applicable.
+                "hydrate_error": _HYDRATE_ERROR,
             })
 
         q_token = request.query_params.get("token", "")
