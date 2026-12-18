@@ -63,10 +63,16 @@ async def run():
     async with streamablehttp_client("http://127.0.0.1:8939/mcp", headers=headers) as (read, write, _):
         async with ClientSession(read, write) as session:
             await session.initialize()
+            _tools = {t.name for t in (await session.list_tools()).tools}
 
             async def call(tool, args):
                 r = await session.call_tool(tool, args)
-                return (r.content[0].text if r.content else ""), r
+                t = r.content[0].text if r.content else ""
+                # non-vacuous guard: an unknown-tool response must never be able
+                # to satisfy a behavioral check — surface it loudly instead.
+                if "unknown tool" in t.lower():
+                    return f"Error: UNKNOWN TOOL {tool}", r
+                return t, r
 
             async def read_until(name, marker, attempts=5, delay=3, expect_absent=False):
                 """Read-back with bounded retry: GitHub's contents API is eventually
@@ -167,6 +173,43 @@ async def run():
                 # cleanup sibling (after the rename verification used it)
                 await call("delete_page", {"name": f"probe-rt/{probe_stem}-sibling", "reason": "roundtrip probe cleanup", "force": True})
 
+
+                # 5d. REPLACE_SECTION — surgical section swap over the wire
+                await call("append_to_page", {"name": probe_rel, "content": "\n## SectionA\nalpha content\n\n## SectionB\nbravo content\n"})
+                await asyncio.sleep(2)
+                t, _ = await call("replace_section", {"name": probe_rel, "heading": "SectionA", "content": "alpha REPLACED"})
+                check("replace_section over wire", "error" not in t.lower()[:60], t[:110])
+                t = await read_until(probe_rel, "alpha REPLACED")
+                check("section replaced surgically", "alpha REPLACED" in t and "bravo content" in t, t[:130])
+
+                # 5e. MOVE_PAGE — folder transfer preserving identity
+                t, _ = await call("move_page", {"name": probe_rel, "new_folder": "probe-rt/sub", "reason": "roundtrip move probe"})
+                check("move_page over wire", "error" not in t.lower()[:60] or "moved" in t.lower() or "renamed" in t.lower(), t[:110])
+                t = await read_until(f"probe-rt/sub/{probe_stem}", "REPLACED", attempts=4)
+                check("moved page readable at new folder", "REPLACED" in t, t[:110])
+                # move back for the remaining lifecycle
+                await call("move_page", {"name": f"probe-rt/sub/{probe_stem}", "new_folder": "probe-rt", "reason": "roundtrip move back"})
+                await asyncio.sleep(2)
+
+                # 5f. FOLDER lifecycle — create/rename/delete atomically.
+                # Honest skip when the fork doesn't implement folder tools —
+                # a vacuous pass here is exactly the trap this suite exists to kill.
+                _folder_tools = "create_folder" in _tools
+                if not _folder_tools:
+                    print("  SKIP folder lifecycle — fork lacks folder tools")
+                if _folder_tools:
+                    t, _ = await call("create_folder", {"folder": "probe-rt/fld"})
+                    check("create_folder over wire", "error" not in t.lower()[:60], t[:100])
+                    t, _ = await call("create_page", {"folder": "probe-rt/fld", "name": f"{probe_stem}-fp", "content": "Folder probe.\n"})
+                    await asyncio.sleep(2)
+                    t, _ = await call("rename_folder", {"old_folder": "probe-rt/fld", "new_folder": "probe-rt/fld2", "reason": "roundtrip folder probe"})
+                    check("rename_folder over wire", "error" not in t.lower()[:60], t[:110])
+                    t = await read_until(f"probe-rt/fld2/{probe_stem}-fp", "Folder probe", attempts=4)
+                    check("folder rename moves pages", "Folder probe" in t, t[:110])
+                    await call("delete_page", {"name": f"probe-rt/fld2/{probe_stem}-fp", "reason": "probe cleanup", "force": True})
+                    await asyncio.sleep(2)
+                    t, _ = await call("delete_folder", {"folder": "probe-rt/fld2", "reason": "probe cleanup"})
+                    check("delete_folder over wire", "error" not in t.lower()[:60], t[:100])
 
                 # 5b. TIME-TRAVEL self-verification: the probe's writes must be
                 # visible through the git lens — write-read consistency through
