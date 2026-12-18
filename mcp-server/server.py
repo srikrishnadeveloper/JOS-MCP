@@ -109,24 +109,33 @@ def _demo_fingerprint(wiki_dir) -> bool:
         return False
 
 
+def _hydrate_enabled() -> bool:
+    """Opt-out hydration: active whenever write credentials exist, unless
+    WIKI_HYDRATE=0 explicitly. Serving the fictional demo vault while writing
+    to the real one is incoherent — the owner who set GITHUB_REPO almost
+    certainly wants THAT vault served. Set =0 to evaluate the demo with creds
+    present."""
+    if os.environ.get("WIKI_HYDRATE", "").strip() == "0":
+        return False
+    return bool(os.environ.get("GITHUB_REPO", "").strip() and os.environ.get("GITHUB_TOKEN", "").strip())
+
+
 def _hydrate_wiki_from_github() -> "Path | None":
     """Download the configured GitHub repo's wiki/ into a local cache dir.
 
     The Docker image bakes in the DEMO wiki — without hydration a cloud
     deployment serves fictional demo content no matter what the write tools
-    target. When WIKI_HYDRATE=1 and GITHUB_TOKEN+GITHUB_REPO are set, pull the
-    real vault at startup so reads and writes agree. Every failure falls back
-    to the baked-in wiki — hydration must never prevent startup.
+    target. When write credentials exist (GITHUB_TOKEN+GITHUB_REPO), pull the
+    real vault at startup so reads and writes agree — opt-out with WIKI_HYDRATE=0.
+    Every failure falls back to the baked-in wiki — hydration must never
+    prevent startup.
     """
     import logging as _logging
     log = _logging.getLogger("wiki-brain.hydrate")
-    if os.environ.get("WIKI_HYDRATE", "").strip() != "1":
+    if not _hydrate_enabled():
         return None
     repo = os.environ.get("GITHUB_REPO", "").strip()
     token = os.environ.get("GITHUB_TOKEN", "").strip()
-    if not repo or not token:
-        log.warning("[hydrate] WIKI_HYDRATE=1 but GITHUB_REPO/GITHUB_TOKEN unset — using baked-in wiki")
-        return None
     try:
         import io
         import tarfile
@@ -208,7 +217,7 @@ def _start_rehydrate_thread() -> None:
     Runs as a daemon thread: hydration is blocking IO, and the engine swap is
     an atomic global reassignment — in-flight queries finish on the old index.
     """
-    if os.environ.get("WIKI_HYDRATE", "").strip() != "1":
+    if not _hydrate_enabled():
         return
     try:
         interval_min = int(os.environ.get("WIKI_HYDRATE_INTERVAL_MINUTES", "30"))
@@ -271,7 +280,7 @@ elif _demo_fingerprint(WIKI_DIR):
     # so checking the env var first reported "custom" for fictional content.
     _WIKI_SOURCE = "demo"
     logging.getLogger("wiki-brain").warning(
-        "[wiki] serving the DEMO vault (fictional Alex Dev) — set WIKI_HYDRATE=1 "
+        "[wiki] serving the DEMO vault (fictional Alex Dev) — set GITHUB_TOKEN+GITHUB_REPO "
         "with GITHUB_TOKEN+GITHUB_REPO to serve the real vault, or WIKI_BRAIN_DIR for a local one"
     )
 elif os.environ.get("WIKI_BRAIN_DIR"):
