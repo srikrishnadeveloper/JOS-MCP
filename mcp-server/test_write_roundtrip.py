@@ -128,6 +128,26 @@ async def run():
                 })
                 check("absent block refuses (nothing removed)", "not found" in t.lower() or "nothing removed" in t.lower(), t[:120])
 
+                # 5a-i. EDIT_LINES over the wire — in-place replacement
+                t, _ = await call("append_to_page", {
+                    "name": probe_rel, "content": "EDITPROBE-OLDLINE unique.",
+                })
+                await asyncio.sleep(2)
+                t, _ = await call("edit_lines", {
+                    "name": probe_rel, "block": "EDITPROBE-OLDLINE unique.",
+                    "replacement": "EDITPROBE-NEWLINE unique.",
+                })
+                check("edit_lines over wire", "dited" in t or "http" in t, t[:120])
+                await asyncio.sleep(2)
+                t = await read_until(probe_rel, "EDITPROBE-NEWLINE")
+                check("edit visible in read-back", "EDITPROBE-NEWLINE" in t, t[:120])
+                check("edit surgical — old line gone", "EDITPROBE-OLDLINE" not in t, t[:120])
+                check("edit preserved pre-existing content", MARK1 in t, t[:120])
+                t, _ = await call("edit_lines", {
+                    "name": probe_rel, "block": "NEVERPRESENTLINE-ZZZ", "replacement": "x",
+                })
+                check("edit_lines absent block fails closed", "not found" in t.lower(), t[:120])
+
                 # 5a-ii. UPDATE over the wire
                 t, _ = await call("update_page", {
                     "name": probe_rel,
