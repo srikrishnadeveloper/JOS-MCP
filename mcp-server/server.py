@@ -3196,6 +3196,7 @@ def _delete_local_folder(folder: str) -> None:
         return
     if path.is_dir():
         shutil.rmtree(path, ignore_errors=True)
+        _absorb_self_write()
 
 
 def _rename_local_folder(old_folder: str, new_folder: str) -> None:
@@ -3210,6 +3211,7 @@ def _rename_local_folder(old_folder: str, new_folder: str) -> None:
         if new_path.exists():
             shutil.rmtree(new_path, ignore_errors=True)
         old_path.rename(new_path)
+        _absorb_self_write()
 
 
 def _require_writer():
