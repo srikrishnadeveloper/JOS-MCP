@@ -108,11 +108,13 @@ async def run():
                 ("list_tags", {}),
             ]:
                 t, _ = await call(tool, args)
-                for marker in ("XYZZYSECRETMARKER", "xyzzy"):
-                    if marker in t:
-                        leak_free = False
-                        leak_detail = f"{tool} leaked via {marker}"
-                        break
+                # case-insensitive check on the distinctive substring: matches the
+                # uppercase content marker but NOT the lowercase query echo —
+                # a naive 'xyzzy' check false-positives on "No results for 'xyzzy'"
+                if "secretmarker" in t.lower():
+                    leak_free = False
+                    leak_detail = f"{tool} leaked marker content"
+                    break
                 if "probe-secret" in t and tool in ("list_pages", "recent_changes", "list_tags"):
                     leak_free = False
                     leak_detail = f"{tool} leaked the page NAME"
