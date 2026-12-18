@@ -146,6 +146,28 @@ class _ReentrantAsyncLock:
         self.release()
 
 
+_WRITE_GENERATION = 0
+
+
+def write_generation() -> int:
+    """Monotonic count of write operations begun against the vault.
+
+    The rehydrate loop snapshots this before pulling a fresh tarball and
+    compares after: if it moved, writes landed mid-pull and the snapshot is
+    already stale — the swap must be skipped or those writes vanish from the
+    in-memory index until the next cycle (writes are memory-first in the live
+    engine, but a wholesale engine swap discards that). Incremented at write
+    START, conservatively: a failed write costs one skipped refresh cycle,
+    which is trivial next to serving a write-losing swap.
+    """
+    return _WRITE_GENERATION
+
+
+def _bump_write_generation() -> None:
+    global _WRITE_GENERATION
+    _WRITE_GENERATION += 1
+
+
 def _serialized(method):
     """Serialize writer mutations per event loop — see GitHubWriter._write_lock."""
     import functools
@@ -270,6 +292,7 @@ class GitHubWriter:
         message: str,
         sha: str | None = None,
     ) -> dict:
+        _bump_write_generation()
         """Create (no sha) or update (with sha) a file. Content is base64-encoded for the API."""
         _check_repo_path(path)
         body = {
@@ -298,6 +321,7 @@ class GitHubWriter:
 
     @_serialized
     async def delete_file(self, path: str, message: str, sha: str) -> dict:
+        _bump_write_generation()
         """Remove a file. GitHub requires the current SHA to prevent accidental overwrites."""
         _check_repo_path(path)
         client = await self._http_client()
@@ -634,6 +658,7 @@ class GitHubWriter:
         message: str = "chatgpt: batch wiki write",
         _attempt: int = 1,
     ) -> dict:
+        _bump_write_generation()
         """Create, update, or delete multiple wiki pages in ONE atomic commit.
 
         Each op: {"path": "wiki/folder/name.md", "action": "create"|"update"|"delete",
@@ -750,6 +775,7 @@ class GitHubWriter:
         reason: str = "",
         _attempt: int = 1,
     ) -> list[tuple[str, str]]:
+        _bump_write_generation()
         """Move all files from wiki/<old>/ to wiki/<new>/ in a single atomic commit."""
         old_folder = old_folder.strip("/ ")
         new_folder = new_folder.strip("/ ")
@@ -864,6 +890,7 @@ class GitHubWriter:
         link_rewrites: dict[str, str],
         reason: str = "",
     ) -> None:
+        _bump_write_generation()
         """Rename one page and rewrite inbound links in other pages — ONE atomic commit.
 
         old_path/new_path: repo-relative (wiki/folder/stem.md). link_rewrites maps
@@ -983,6 +1010,7 @@ class GitHubWriter:
 
     @_serialized
     async def delete_wiki_folder_atomic(self, folder: str, reason: str, _attempt: int = 1) -> list[str]:
+        _bump_write_generation()
         """Delete every file under wiki/<folder>/ in ONE atomic commit.
 
         Same split-state hazard as rename: the contents-API loop deleted files

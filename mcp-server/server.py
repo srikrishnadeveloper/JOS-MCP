@@ -242,6 +242,15 @@ def _start_rehydrate_thread() -> None:
         while True:
             _time.sleep(interval_min * 60)
             try:
+                # Snapshot the write generation before the pull: a write landing
+                # mid-pull is not in the tarball, so swapping would drop it from
+                # the in-memory index until the next cycle — memory-first writes
+                # must not be undone by a wholesale engine swap.
+                try:
+                    import writer as _writer_mod
+                    gen_before = _writer_mod.write_generation()
+                except Exception:
+                    gen_before = None
                 new_dir = _hydrate_wiki_from_github()
                 if new_dir is not None:
                     global WIKI_DIR, _engine, _WIKI_SOURCE
@@ -258,7 +267,21 @@ def _start_rehydrate_thread() -> None:
                             "(>50%% loss). Serving existing index. If intentional, restart the service.",
                             len(new_engine.pages), current_count,
                         )
+                        import shutil as _shutil
+                        _shutil.rmtree(new_dir, ignore_errors=True)
                         continue
+                    if gen_before is not None:
+                        try:
+                            if _writer_mod.write_generation() != gen_before:
+                                logging.getLogger("wiki-brain.hydrate").info(
+                                    "[hydrate] refresh SKIPPED — writes landed during the pull; "
+                                    "the snapshot is already stale. Next cycle picks everything up."
+                                )
+                                import shutil as _shutil
+                                _shutil.rmtree(new_dir, ignore_errors=True)
+                                continue
+                        except Exception:
+                            pass
                     carried = _carry_forward_mtimes(WIKI_DIR, new_dir)
                     # Retire the previous hydration snapshot — every cycle
                     # extracts a full vault copy into a fresh mkdtemp, and /tmp
