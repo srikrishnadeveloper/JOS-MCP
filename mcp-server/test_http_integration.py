@@ -72,6 +72,8 @@ async def run():
             check("get_backlinks works", len(t) > 3)
             t, _ = await call("wiki_health_check", {})
             check("wiki_health_check works", len(t) > 10)
+            t, _ = await call("recent_changes", {"days": 90})
+            check("recent_changes works", len(t) > 10)
             t, _ = await call("notion_sync_status", {})
             check("notion_sync_status responds", len(t) > 3)
 

@@ -1183,6 +1183,47 @@ def get_backlinks(name: str) -> dict[str, Any]:
     structured_output=True,
     annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
 )
+def recent_changes(days: int = 7, limit: int = 20) -> dict[str, Any]:
+    """List wiki pages modified within the last N days, newest first.
+
+    Temporal queries are a core memory-server capability — "what changed this
+    week" is how an agent orients itself at session start instead of
+    re-reading the whole wiki.
+
+    Args:
+        days:  look-back window in days (1..90, default 7)
+        limit: maximum pages returned (1..100, default 20)
+    """
+    days = max(1, min(90, days))
+    limit = max(1, min(100, limit))
+    engine = _get_engine()
+    engine._prune_deleted_pages()
+    engine._refresh_external_changes()
+
+    cutoff = time.time() - days * 86400
+    rows = []
+    for stem, page in engine.pages.items():
+        if page.mtime >= cutoff and not sanitize.is_private(page):
+            age_s = time.time() - page.mtime
+            if age_s < 3600:
+                ago = f"{int(age_s / 60)}m ago"
+            elif age_s < 86400:
+                ago = f"{age_s / 3600:.1f}h ago"
+            else:
+                ago = f"{age_s / 86400:.1f}d ago"
+            rows.append({"page": stem, "title": page.title, "folder": page.folder, "ago": ago, "mtime": page.mtime})
+    rows.sort(key=lambda r: -r["mtime"])
+    rows = rows[:limit]
+    for r in rows:
+        del r["mtime"]
+    summary = f"{len(rows)} page(s) modified in the last {days}d" if rows else f"No pages modified in the last {days}d."
+    return {"changes": rows, "days": days, "summary": summary}
+
+
+@mcp_server.tool(
+    structured_output=True,
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+)
 def read_pages(names: list[str], max_chars_per_page: int = 2000) -> dict[str, Any]:
     """Read several wiki pages in one call — the batch form of read_page.
 
