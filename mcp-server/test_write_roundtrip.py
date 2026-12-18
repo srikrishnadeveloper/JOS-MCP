@@ -9,8 +9,13 @@ This test drives the full mutation lifecycle against the live API:
 
 each step verified by reading back through the same wire. Requires:
     GH_WRITE_TOKEN  — fine-grained PAT with Contents RW on the target repo
-    GH_TARGET_REPO  — owner/repo (default: srikrishnadeveloper/JOS, private vault
-                      used as scratchpad — probe is always deleted)
+    GH_TARGET_REPO  — owner/repo (default: srikrishnadeveloper/JOS-MCP — the public
+                      demo repo itself, matching CI. NEVER default this back to the
+                      private JOS vault: the private fork's own roundtrip probes there,
+                      and two harnesses racing one scratchpad produce genuine
+                      fast-forward conflicts that masquerade as writer regressions
+                      — observed live 2026-12-19, a 15-failure cascade that was
+                      entirely cross-harness interference.)
 Skips cleanly without credentials so CI never fails on it.
 Run: GH_WRITE_TOKEN=... python test_write_roundtrip.py
 """
@@ -19,7 +24,7 @@ import subprocess, sys, time, os, signal, asyncio, shutil, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 TOKEN = os.environ.get("GH_WRITE_TOKEN") or os.environ.get("GITHUB_TOKEN")
-REPO = os.environ.get("GH_TARGET_REPO", "srikrishnadeveloper/JOS")
+REPO = os.environ.get("GH_TARGET_REPO", "srikrishnadeveloper/JOS-MCP")
 
 if not TOKEN:
     print("SKIP: GH_WRITE_TOKEN unset — credentialed round-trip untestable")
