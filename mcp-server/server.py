@@ -835,13 +835,25 @@ class WikiEngine:
         string length (`ß` → `ss`), but repeated source scans should not make
         excerpt extraction quadratic on large pages.
         """
-        folded_text, original_positions = self._casefold_index(text)
+        folded_text = text.casefold()
+        if len(folded_text) == len(text):
+            # casefolding is position-preserving for this text (no expanding
+            # chars like ß) — folded offsets ARE original offsets, and no
+            # per-char index is needed. This is the common case, and skipping
+            # the index keeps excerpt extraction linear-and-fast on large pages.
+            original_positions = None
+        else:
+            _ft, original_positions = self._casefold_index(text)
 
         def pos_of(needle: str) -> int:
             if not needle:
                 return -1
             folded_pos = folded_text.find(needle.casefold())
-            if folded_pos < 0 or folded_pos >= len(original_positions):
+            if folded_pos < 0:
+                return -1
+            if original_positions is None:
+                return folded_pos
+            if folded_pos >= len(original_positions):
                 return -1
             return original_positions[folded_pos]
 
