@@ -549,8 +549,12 @@ class GitHubWriter:
         line-bounded occurrences exist — the caller must supply more context.
         """
         _check_repo_path(rel_path)
-        stripped = block.strip()
-        if not stripped:
+        # newline-only strip: full strip() ate the first line's indentation,
+        # making indented list items / nested content unmatchable — the agent
+        # would re-read and retry identically forever. CRLF normalized since
+        # agents on Windows pass it naturally; the vault is LF.
+        stripped = block.replace("\r\n", "\n").strip("\n")
+        if not stripped.strip():
             raise GitHubWriteError("Empty block — nothing to remove.")
         existing = await self.get_file(rel_path)
         if existing is None:
@@ -609,8 +613,9 @@ class GitHubWriter:
         line-exact, fails closed when absent, refuses verbatim ambiguity.
         """
         _check_repo_path(rel_path)
-        stripped = block.strip()
-        if not stripped:
+        # newline-only strip — see remove_from_wiki_page for why
+        stripped = block.replace("\r\n", "\n").strip("\n")
+        if not stripped.strip():
             raise GitHubWriteError("Empty block — nothing to edit.")
         existing = await self.get_file(rel_path)
         if existing is None:
@@ -636,7 +641,7 @@ class GitHubWriter:
             )
 
         start = hits[0]
-        replacement_lines = replacement.strip().split("\n") if replacement.strip() else []
+        replacement_lines = replacement.replace("\r\n", "\n").strip("\n").split("\n") if replacement.strip() else []
         new_lines = lines[:start] + replacement_lines + lines[start + n:]
         new_content = "\n".join(new_lines)
 

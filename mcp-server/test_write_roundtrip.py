@@ -148,6 +148,25 @@ async def run():
                 })
                 check("edit_lines absent block fails closed", "not found" in t.lower(), t[:120])
 
+                # indented-block probes — full strip() once ate first-line
+                # indentation, making nested content uneditable/removable
+                await call("append_to_page", {
+                    "name": probe_rel, "content": "\n- top\n  - NESTEDOLD indented\n- bottom\n",
+                })
+                await asyncio.sleep(2)
+                t, _ = await call("edit_lines", {
+                    "name": probe_rel, "block": "  - NESTEDOLD indented",
+                    "replacement": "  - NESTEDNEW indented",
+                })
+                check("edit_lines indented block", "dited" in t or "http" in t, t[:120])
+                await asyncio.sleep(2)
+                t = await read_until(probe_rel, "NESTEDNEW")
+                check("indented edit visible with indentation preserved", "  - NESTEDNEW" in t, t[:120])
+                t, _ = await call("remove_lines", {
+                    "name": probe_rel, "block": "  - NESTEDNEW indented",
+                })
+                check("remove_lines indented block", "emoved" in t or "http" in t, t[:120])
+
                 # 5a-ii. UPDATE over the wire
                 t, _ = await call("update_page", {
                     "name": probe_rel,
