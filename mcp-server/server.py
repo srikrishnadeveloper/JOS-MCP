@@ -3562,14 +3562,19 @@ async def rename_page(
     if existing is not None:
         return f"Error: destination already exists: {new_rel}"
 
-    # Read current content from GitHub (authoritative)
-    try:
-        current = await writer.get_file(old_rel)
-    except GitHubWriteError as e:
-        return f"Error reading source: {e}"
-    if current is None:
-        return f"Error: source not found on GitHub: {old_rel}"
-    content, old_sha = current
+    # Memory-first for source content: what this session wrote IS the
+    # synchronous truth; a rename right after a write would otherwise read
+    # pre-write content back from the eventually-consistent API.
+    if page.content:
+        content = page.content
+    else:
+        try:
+            current = await writer.get_file(old_rel)
+        except GitHubWriteError as e:
+            return f"Error reading source: {e}"
+        if current is None:
+            return f"Error: source not found on GitHub: {old_rel}"
+        content, _old_sha = current
 
     # Inbound link preservation: every page linking here keeps working.
     # Targets resolving to this page pre-rename: stem, title, aliases — lowercase.
@@ -3588,13 +3593,20 @@ async def rename_page(
         linker_rel = _rel_path_for(linker)
         if linker_rel == old_rel:
             continue  # self-links travel inside the moved content — rewritten below
-        try:
-            linker_file = await writer.get_file(linker_rel)
-        except GitHubWriteError as e:
-            return f"Error reading linking page {linker_rel}: {e}"
-        if linker_file is None:
-            continue
-        rewritten, n = _rewrite_inbound_links(linker_file[0], targets, dst_name)
+        # Memory-first: the engine holds what THIS session wrote — the
+        # synchronous truth. Re-reading GitHub here loses to eventual
+        # consistency when the linker was itself just written (the rename
+        # then silently rewrites nothing — caught by the wire round-trip).
+        linker_content = linker.content or None
+        if linker_content is None:
+            try:
+                linker_file = await writer.get_file(linker_rel)
+            except GitHubWriteError as e:
+                return f"Error reading linking page {linker_rel}: {e}"
+            if linker_file is None:
+                continue
+            linker_content = linker_file[0]
+        rewritten, n = _rewrite_inbound_links(linker_content, targets, dst_name)
         if n:
             link_rewrites[linker_rel] = rewritten
 

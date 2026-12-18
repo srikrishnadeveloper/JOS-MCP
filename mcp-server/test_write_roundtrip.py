@@ -122,6 +122,15 @@ async def run():
                 })
                 check("absent block refuses (nothing removed)", "not found" in t.lower() or "nothing removed" in t.lower(), t[:120])
 
+                # 5a-ii. UPDATE over the wire
+                t, _ = await call("update_page", {
+                    "name": probe_rel,
+                    "content": f"Updated probe.\n\n{MARK1} survives update.\n{MARK2} update-added.\n",
+                })
+                check("update_page over wire", "error" not in t.lower()[:60], t[:110])
+                t = await read_until(probe_rel, "update-added")
+                check("update visible", "update-added" in t and "survives update" in t, t[:100])
+
                 # 5c. ATOMIC BATCH: write_pages multi-op in one commit —
                 # create a sibling + update the probe atomically, verify both.
                 t, _ = await call("write_pages", {"ops": [
@@ -134,8 +143,24 @@ async def run():
                 check("batch create visible", "Sibling" in t, t[:100])
                 t = await read_until(probe_rel, "batch-updated")
                 check("batch update visible", "batch-updated" in t, t[:100])
-                # cleanup sibling
+                # 5a-iii. RENAME over the wire — the atomic link-rewrite path:
+                # the sibling links to the probe; renaming must rewrite it.
+                await call("update_page", {
+                    "name": f"probe-rt/{probe_stem}-sibling",
+                    "content": f"Sibling links to [[{probe_stem}]].\n",
+                })
+                await asyncio.sleep(2)
+                t, _ = await call("rename_page", {"name": probe_rel, "new_name": f"{probe_stem}-renamed"})
+                check("rename_page over wire", "error" not in t.lower()[:60] and "renamed" in t.lower(), t[:110])
+                renamed_rel = f"probe-rt/{probe_stem}-renamed"
+                t = await read_until(f"probe-rt/{probe_stem}-sibling", f"[[{probe_stem}-renamed]]")
+                check("inbound wikilink rewritten atomically", f"[[{probe_stem}-renamed]]" in t, t[:140])
+                # rename back so the rest of the lifecycle is unchanged
+                await call("rename_page", {"name": renamed_rel, "new_name": probe_stem})
+                await asyncio.sleep(2)
+                # cleanup sibling (after the rename verification used it)
                 await call("delete_page", {"name": f"probe-rt/{probe_stem}-sibling", "reason": "roundtrip probe cleanup", "force": True})
+
 
                 # 5b. TIME-TRAVEL self-verification: the probe's writes must be
                 # visible through the git lens — write-read consistency through

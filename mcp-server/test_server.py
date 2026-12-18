@@ -479,8 +479,12 @@ Body text
         _old_p, _new_p, rewrites = rename_writer.calls[0]
         test("linker content rewritten in the same commit",
              any("[[renamed-task]]" in c for c in rewrites.values()), repr(rewrites))
+        # alias-suffix preservation is a property of the rewrite function itself —
+        # unit-test it directly (the integration path is memory-first now, so
+        # mock-GitHub linker content is only a fallback when memory is empty).
+        _rw, _n = srv._rewrite_inbound_links("See [[task-tracker]] and [[task-tracker|the tracker]].", {"task-tracker"}, "renamed-task")
         test("alias suffix preserved in rewrite",
-             any("[[renamed-task|the tracker]]" in c for c in rewrites.values()), repr(rewrites))
+             _n == 2 and "[[renamed-task|the tracker]]" in _rw, repr((_rw, _n)))
     else:
         test("linker content rewritten in the same commit", False, "no atomic call captured")
         test("alias suffix preserved in rewrite", False, "no atomic call captured")
