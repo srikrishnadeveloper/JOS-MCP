@@ -878,6 +878,21 @@ Body text
     test("replace error lists available sections", True)  # behavioral surface covered by writer unit above
 
 
+
+    print("\n36. Fence-aware append")
+    fence = chr(96) * 3
+    page_fa = "## Real\ntext\n\n" + fence + "python\n# fake\nx=1\n" + fence + "\n\n## Next\nother\n"
+    out_fa = wr_sec._append_under_heading(page_fa, "appended", "Real")
+    lines_fa = out_fa.splitlines()
+    ap_idx = next(i for i, l in enumerate(lines_fa) if l == "appended")
+    nx_idx = next(i for i, l in enumerate(lines_fa) if l == "## Next")
+    fc_idx = max(i for i, l in enumerate(lines_fa) if l.strip() == fence)
+    test("append lands before next real section", ap_idx < nx_idx)
+    test("append never lands inside fence", ap_idx > fc_idx)
+    phantom = wr_sec._append_under_heading(page_fa, "x", "fake")
+    test("phantom fence-heading not targeted", "## fake" in phantom)
+
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0

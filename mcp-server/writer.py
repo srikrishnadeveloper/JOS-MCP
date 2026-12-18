@@ -824,17 +824,15 @@ def _append_under_heading(current: str, new_text: str, heading: str | None) -> s
     target = heading.lower().lstrip("# ").strip()
 
     insert_at = None
-    for i, line in enumerate(lines):
-        stripped = line.strip()
-        if stripped.startswith("#"):
-            heading_text = stripped.lstrip("#").strip().lower()
-            if heading_text == target:
-                # Find end of this section (next heading or EOF)
-                j = i + 1
-                while j < len(lines) and not lines[j].lstrip().startswith("#"):
-                    j += 1
-                insert_at = j
-                break
+    headings = list(_iter_headings_fence_aware(lines))
+    for idx, (i, level, heading_text_raw) in enumerate(headings):
+        if heading_text_raw.lower() == target:
+            # End of this section: next real heading (fences excluded) or EOF.
+            # The naive char-scan used to terminate on '#' lines inside fenced
+            # code — appended content landed inside the code block, corrupting both.
+            following = [h for h in headings[idx + 1:]]
+            insert_at = following[0][0] if following else len(lines)
+            break
 
     if insert_at is not None:
         new_lines = lines[:insert_at] + ["", new_text.rstrip(), ""] + lines[insert_at:]
