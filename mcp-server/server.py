@@ -3442,7 +3442,11 @@ async def _safe_fetch(
             async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as c:
                 async with c.stream(
                     "GET", target,
-                    headers={"Host": host},
+                    headers={
+                        "Host": host,
+                        "User-Agent": "WikiBrain/1.0 (personal knowledge ingestion; +https://github.com/srikrishnadeveloper/JOS-MCP)",
+                        "Accept": "text/html,application/xhtml+xml,text/plain,text/markdown;q=0.9,*/*;q=0.5",
+                    },
                     extensions={"sni_hostname": host},
                 ) as r:
                     if r.is_redirect:
@@ -3465,9 +3469,13 @@ async def _safe_fetch(
                     return bytes(buf)
         except UnsafeURLError:
             raise
-        except httpx.HTTPError as e:
+        except httpx.HTTPStatusError as e:
             # httpx exceptions embed the full request URL, including signed query
-            # credentials. Re-raise a credential-free error and keep the cause local.
+            # credentials. The status CODE is safe to surface — it carries no
+            # credentials and is the difference between "fixable" (404, 403
+            # bot-blocked) and opaque failure.
+            raise UnsafeURLError(f"download failed: HTTP {e.response.status_code}") from e
+        except httpx.HTTPError as e:
             raise UnsafeURLError(f"download failed: {type(e).__name__}") from e
     raise UnsafeURLError("too many redirects")
 
@@ -3528,10 +3536,18 @@ async def ingest_url(url: str, folder: str = "sources", name: str = "", title: s
             m = re.search(r"<title[^>]*>(.*?)</title>", text, re.IGNORECASE | re.DOTALL)
             if m:
                 page_title = re.sub(r"\s+", " ", m.group(1)).strip()[:120]
-        conv = _h2t.HTML2Text()
-        conv.ignore_images = True
-        conv.body_width = 0
-        markdown = conv.handle(text)
+        try:
+            import trafilatura as _traf
+            markdown = _traf.extract(text, output_format="markdown", include_links=True) or ""
+        except Exception:
+            markdown = ""
+        if len(markdown.strip()) < 200:
+            # extraction confidence too low (or trafilatura missing) — fall back
+            # to full-fidelity conversion rather than storing a hollow page
+            conv = _h2t.HTML2Text()
+            conv.ignore_images = True
+            conv.body_width = 0
+            markdown = conv.handle(text)
     elif "text" in ctype or "markdown" in ctype or not ctype:
         markdown = text
     else:
