@@ -46,6 +46,54 @@ env["WIKI_HYDRATE"] = "0"
 env["GITHUB_TOKEN"] = TOKEN
 env["GITHUB_REPO"] = REPO
 
+# Probe isolation: all probe writes land on a dedicated scratch branch, never on
+# the repo's real branch. Before this, every run (local or CI) left a trail of
+# probe create/rename/delete commits in main's permanent history — noise that
+# compounds daily in CI. Verification fidelity is preserved: the writer's branch
+# handling is fully generic (dynamic default-branch resolution, branch-parameterized
+# refs/trees/commits), so exercising it against a scratch branch exercises the same
+# code paths. The scratch branch is force-reset to the default branch tip at the
+# START of each run — a clean, deterministic base and no accumulation.
+SCRATCH_BRANCH = os.environ.get("GH_SCRATCH_BRANCH", "probe-roundtrip-scratch")
+env["GITHUB_BRANCH"] = SCRATCH_BRANCH
+
+def _gh(method, path, token, json_body=None):
+    import urllib.request, json as _json
+    req = urllib.request.Request(
+        f"https://api.github.com{path}",
+        method=method,
+        headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+                 "User-Agent": "wiki-brain-roundtrip", "X-GitHub-Api-Version": "2022-11-28"},
+        data=_json.dumps(json_body).encode() if json_body is not None else None,
+    )
+    try:
+        with urllib.request.urlopen(req) as resp:
+            return resp.status, _json.loads(resp.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        return e.code, {}
+
+def _prepare_scratch_branch(repo, token, branch):
+    # default branch tip
+    st, repo_info = _gh("GET", f"/repos/{repo}", token)
+    if st != 200:
+        print(f"SKIP: cannot read repo {repo} ({st})"); sys.exit(0)
+    default = repo_info.get("default_branch", "main")
+    st, ref = _gh("GET", f"/repos/{repo}/git/refs/heads/{default}", token)
+    if st != 200:
+        print(f"SKIP: cannot read default branch ref ({st})"); sys.exit(0)
+    tip = ref["object"]["sha"]
+    # create or force-reset the scratch branch to that tip
+    st, _existing = _gh("GET", f"/repos/{repo}/git/refs/heads/{branch}", token)
+    if st == 200:
+        st2, _ = _gh("PATCH", f"/repos/{repo}/git/refs/heads/{branch}", token, {"sha": tip, "force": True})
+    else:
+        st2, _ = _gh("POST", f"/repos/{repo}/git/refs", token, {"ref": f"refs/heads/{branch}", "sha": tip})
+    if st2 not in (200, 201):
+        print(f"SKIP: cannot prepare scratch branch ({st2})"); sys.exit(0)
+    print(f"scratch branch '{branch}' reset to {default} tip {tip[:8]}")
+
+_prepare_scratch_branch(REPO, TOKEN, SCRATCH_BRANCH)
+
 # Startup debris sweep: a crashed or concurrently-raced earlier run can strand
 # local probe copies on disk (cross-process deletions can't clean another
 # process's local writes). They poison this run — create_folder then fails
