@@ -699,6 +699,32 @@ Body text
     test("backlink keys resolve to real pages", all(b["page"] in engine_bl.pages for b in r["backlinks"]))
 
 
+    print("\n28. Delete backlink protection")
+    class _DelWriter:
+        async def delete_wiki_page(self, path, reason=""):
+            return {}
+        async def get_file(self, path):
+            return None
+    old_gw = srv.get_writer
+    old_wlc = srv._write_local_copy
+    old_dlc = srv._delete_local_copy
+    srv.get_writer = lambda: _DelWriter()
+    srv._write_local_copy = lambda *a: None
+    srv._delete_local_copy = lambda *a: None
+    try:
+        blocked = asyncio.run(srv.delete_page("task-tracker", "t"))
+        test("linked page deletion blocked", "link here" in blocked and "force=True" in blocked)
+        test("blocker names the linkers", "people/jordan-friend" in blocked)
+        forced = asyncio.run(srv.delete_page("task-tracker", "t", force=True))
+        test("force proceeds with warning", forced.startswith("Deleted") and "WARNING" in forced)
+    finally:
+        srv.get_writer = old_gw
+        srv._write_local_copy = old_wlc
+        srv._delete_local_copy = old_dlc
+        # reindex the deleted page back for later sections
+        srv._engine = WikiEngine(WIKI_DIR)
+
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0

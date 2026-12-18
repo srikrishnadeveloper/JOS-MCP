@@ -2067,12 +2067,13 @@ async def append_to_page(name: str, content: str, heading: str = "") -> str:
 
 
 @mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=True))
-async def delete_page(name: str, reason: str) -> str:
+async def delete_page(name: str, reason: str, force: bool = False) -> str:
     """Delete a wiki page. A reason is required for the audit log.
 
     Args:
         name:   page stem or alias.
         reason: why the page is being deleted (required).
+        force:  delete even when other pages link here (their links will break).
     """
     if not reason or not reason.strip():
         return "Error: reason is required for delete operations."
@@ -2089,6 +2090,21 @@ async def delete_page(name: str, reason: str) -> str:
         return f"Page not found: {name}"
     if msg := _write_guard_page(page, destructive=True):
         return f"Error: {msg}"
+
+    page_key = engine.key_for(page.folder, page.stem)
+    linker_keys = sorted(engine.backlinks.get(page_key, set()))
+    if linker_keys and not force:
+        visible = [k for k in linker_keys if (lp := engine.pages.get(k)) is not None and not sanitize.is_private(lp)]
+        hidden = len(linker_keys) - len(visible)
+        hint = ", ".join(f"`{k}`" for k in visible[:10])
+        if len(visible) > 10:
+            hint += f" and {len(visible) - 10} more"
+        if hidden:
+            hint += f" (+{hidden} private)"
+        return (
+            f"Error: {len(linker_keys)} page(s) link here — deleting breaks those links: {hint}. "
+            "Update or remove the links first, or retry with force=True."
+        )
 
     rel_path = _rel_path_for(page)
     try:
@@ -2109,7 +2125,10 @@ async def delete_page(name: str, reason: str) -> str:
             log.warning("[notion] delete archive failed for %s: %s", rel_path, e)
             notion_note = f"\nNotion: archive skipped ({e})"
 
-    return f"Deleted {rel_path} — {reason}{notion_note}"
+    broken_note = ""
+    if linker_keys:
+        broken_note = f" — WARNING: {len(linker_keys)} inbound link(s) now broken"
+    return f"Deleted {rel_path} — {reason}{broken_note}{notion_note}"
 
 
 # ---------------------------------------------------------------------------
