@@ -195,6 +195,17 @@ async def run():
                 pass
             check("privacy boundary holds on resources", priv_ok, priv_detail)
 
+            # --- MCP prompts over the wire ---
+            pr = await session.list_prompts()
+            pnames = [p.name for p in pr.prompts]
+            check("prompts listed", len(pnames) >= 4, str(pnames))
+            gp = await session.get_prompt("prompt_answer_question", {"question": "wire-probe-question"})
+            gp_txt = gp.messages[0].content.text if gp.messages else ""
+            check("prompt renders argument into template", "wire-probe-question" in gp_txt)
+            gm = await session.get_prompt("prompt_wiki_maintenance", {})
+            gm_txt = gm.messages[0].content.text if gm.messages else ""
+            check("zero-arg prompt renders", len(gm_txt) > 100)
+
 
 async def main():
     await run()
