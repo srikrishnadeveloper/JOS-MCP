@@ -814,7 +814,16 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if self.limit <= 0 or request.method != "POST" or not request.url.path.startswith(("/mcp", "/messages")):
             return await call_next(request)
 
+        # Behind a proxy (Render, Cloudflare, nginx) request.client.host is the
+        # PROXY's IP — every real client collapses into one shared bucket and the
+        # limiter 429s everyone once tripped. The proxy chain appends client IPs
+        # to X-Forwarded-For, so the last entry is the closest thing to the real
+        # client. XFF is client-spoofable in theory, but this limiter guards an
+        # API-key-gated service against accidents, not keyless attackers.
         client = request.client.host if request.client else "unknown"
+        xff = request.headers.get("x-forwarded-for", "")
+        if xff:
+            client = xff.split(",")[-1].strip() or client
         now = time.monotonic()
         count, reset_at = self._hits.get(client, (0, now + self.window))
         if now >= reset_at:

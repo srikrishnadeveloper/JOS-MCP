@@ -984,6 +984,13 @@ Body text
         test("persistent conflict surfaces after single retry", ac.puts == 2)
 
 
+
+    print("\n41. Rate limiter XFF-aware keying")
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "server.py")).read()
+    test("xff parsing present", 'x-forwarded-for' in src and 'split(",")[-1]' in src)
+    test("raw client host still fallback", 'request.client.host if request.client else "unknown"' in src)
+
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0
