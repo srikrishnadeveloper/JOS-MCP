@@ -723,15 +723,18 @@ def extract_page_meta(content: str) -> dict:
     word_count = len(re.findall(r"\b\w+\b", stripped))
     char_count = len(re.sub(r"\s", "", stripped))
 
+    # wikilinks + headings also scan the fence-stripped text: a [[link]] or '#'
+    # inside a code example is documentation, not graph edge or section structure —
+    # and the yaml round-trip now bakes whatever is extracted into frontmatter.
     wikilinks = list(dict.fromkeys(
-        m.group(1).strip() for m in _WIKILINK_RE.finditer(content)
+        m.group(1).strip() for m in _WIKILINK_RE.finditer(stripped)
     ))
 
     hashtag_tags = list(dict.fromkeys(
         m.group(1).lower() for m in _HASHTAG_RE.finditer(stripped)
     ))
 
-    heading_count = len(_HEADING_RE.findall(content))
+    heading_count = len(_HEADING_RE.findall(stripped))
 
     # First non-empty, non-heading, non-code line as summary
     summary = ""
