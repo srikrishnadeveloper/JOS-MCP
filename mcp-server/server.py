@@ -111,6 +111,31 @@ SEARCH_EXCERPT_LEN = 300
 _WIKILINK_RE = re.compile(r"\[\[([^\]\|#]+?)(?:\#[^\]\|]+)?(?:\|[^\]]+)?\]\]")
 
 
+def _extract_wikilinks(body: str) -> list[str]:
+    """All wikilink targets in a body, ignoring fenced code blocks.
+
+    A [[link]] inside ```examples is documentation ABOUT syntax, not a graph
+    edge — scanning it produced phantom backlinks, false broken-link reports,
+    and wrong rewrite targets on rename.
+    """
+    out_lines: list[str] = []
+    in_fence = False
+    fence_marker = ""
+    for line in body.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            marker = stripped[:3]
+            if not in_fence:
+                in_fence = True
+                fence_marker = marker
+            elif marker == fence_marker:
+                in_fence = False
+            continue
+        if not in_fence:
+            out_lines.append(line)
+    return [m.group(1).strip() for m in _WIKILINK_RE.finditer("\n".join(out_lines))]
+
+
 @dataclass
 class WikiPage:
     """One markdown file plus parsed metadata. `body` excludes YAML frontmatter."""
@@ -242,7 +267,7 @@ class WikiEngine:
             tags = [tags] if tags not in (None, "") else []
         tags = [str(t) for t in tags if t not in (None, "")]
 
-        wikilinks = [m.group(1).strip() for m in _WIKILINK_RE.finditer(body)]
+        wikilinks = _extract_wikilinks(body)
 
         try:
             file_mtime = f.stat().st_mtime
@@ -1762,7 +1787,7 @@ def _refresh_page_in_engine(engine: WikiEngine, page: WikiPage, full_content: st
     page.title = fm.get("title", page.title)
     page.aliases = aliases
     page.tags = tags
-    page.wikilinks = [m.group(1).strip() for m in _WIKILINK_RE.finditer(body)]
+    page.wikilinks = _extract_wikilinks(body)
     _index_page_in_engine(engine, page)
     engine._rebuild_backlinks()
 
@@ -2511,7 +2536,7 @@ async def rename_page(
         lk = next((k for k, p in engine.pages.items() if _rel_path_for(p) == rel), None)
         if lk:
             lp = engine.pages[lk]
-            lp.wikilinks = [m.group(1).strip() for m in _WIKILINK_RE.finditer(rewritten)]
+            lp.wikilinks = _extract_wikilinks(rewritten)
             lp.content = rewritten
             fm_l, body_l = WikiEngine._parse_frontmatter(rewritten)
             lp.body = body_l
@@ -2528,7 +2553,7 @@ async def rename_page(
     tags = fm.get("tags", [])
     if isinstance(tags, str):
         tags = [tags]
-    wikilinks = [m.group(1).strip() for m in _WIKILINK_RE.finditer(body)]
+    wikilinks = _extract_wikilinks(body)
 
     new_page = WikiPage(
         path=WIKI_DIR / dst_folder / f"{dst_name}.md",

@@ -82,6 +82,26 @@ def _list_strings(value: Any) -> list[str]:
     return []
 
 
+def _extract_wikilinks(body: str) -> list[str]:
+    """Wikilink targets ignoring fenced code — [[links]] in examples aren't graph edges."""
+    out_lines: list[str] = []
+    in_fence = False
+    fence_marker = ""
+    for line in body.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            marker = stripped[:3]
+            if not in_fence:
+                in_fence = True
+                fence_marker = marker
+            elif marker == fence_marker:
+                in_fence = False
+            continue
+        if not in_fence:
+            out_lines.append(line)
+    return [m.group(1).strip() for m in WIKILINK_RE.finditer("\n".join(out_lines))]
+
+
 def scan_wiki(root: Path) -> tuple[list[PageInfo], list[Issue], dict[str, int]]:
     root = root.resolve()
     files = sorted(root.rglob("*.md"))
@@ -95,7 +115,7 @@ def scan_wiki(root: Path) -> tuple[list[PageInfo], list[Issue], dict[str, int]]:
         folder_key = path.with_suffix("").relative_to(root).as_posix().lower()
         title = str(meta.get("title") or "").strip()
         aliases = _list_strings(meta.get("aliases"))
-        links = [m.group(1).strip() for m in WIKILINK_RE.finditer(body)]
+        links = _extract_wikilinks(body)
         pages.append(
             PageInfo(
                 path=rel,
