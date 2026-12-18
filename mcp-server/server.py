@@ -235,6 +235,11 @@ class WikiEngine:
                 return self.name_map[variant]
         return None
 
+    # Directories whose contents are never wiki pages. A vault living inside a
+    # git repo or beside tooling would otherwise flood the index with noise
+    # (.git internals, node_modules readmes) drowning real pages in search.
+    _NOISE_DIRS = frozenset({".git", "node_modules", "__pycache__", ".venv", "venv", ".idea", ".vscode"})
+
     def _index_file(self, f: Path, wiki_root: Path | None = None) -> None:
         """Index a single markdown file into pages + search indexes."""
         wiki_root = wiki_root or self.wiki_dir.resolve()
@@ -243,6 +248,8 @@ class WikiEngine:
                 logging.getLogger("wiki-brain").warning("Skipping symlinked wiki file outside root: %s", f)
                 return
         except OSError:
+            return
+        if any(part in self._NOISE_DIRS for part in f.parts):
             return
         rel = f.relative_to(self.wiki_dir)
         folder = str(rel.parent).replace("\\", "/")
@@ -1241,6 +1248,8 @@ def _get_recently_modified_files() -> list[dict[str, Any]]:
     files = []
     try:
         for p in WIKI_DIR.rglob("*.md"):
+            if any(part in WikiEngine._NOISE_DIRS for part in p.parts):
+                continue
             if p.is_file() and p.name != "changelog.md" and p.name != "index.md":
                 mtime = p.stat().st_mtime
                 rel_path = p.relative_to(WIKI_DIR).as_posix()
@@ -1275,6 +1284,8 @@ def _get_wiki_stats() -> dict[str, Any]:
     total_size = 0
     try:
         for p in WIKI_DIR.rglob("*.md"):
+            if any(part in WikiEngine._NOISE_DIRS for part in p.parts):
+                continue
             if p.is_file():
                 total_size += p.stat().st_size
     except Exception:

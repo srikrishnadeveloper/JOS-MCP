@@ -991,6 +991,25 @@ Body text
     test("raw client host still fallback", 'request.client.host if request.client else "unknown"' in src)
 
 
+
+    print("\n42. Noise-directory exclusion")
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        wn = Path(td) / "wiki"
+        (wn / "node_modules" / "pkg").mkdir(parents=True)
+        (wn / ".git").mkdir()
+        (wn / "__pycache__").mkdir()
+        (wn / "real.md").write_text("# Real page")
+        (wn / "node_modules" / "pkg" / "noise.md").write_text("# noise")
+        (wn / ".git" / "internal.md").write_text("# git internals")
+        (wn / "__pycache__" / "cached.md").write_text("# cache")
+        e_noise = WikiEngine(wn)
+        test("real page indexed", "real" in e_noise.pages)
+        test("node_modules excluded", not any("noise" in k for k in e_noise.pages))
+        test(".git excluded", not any("internal" in k for k in e_noise.pages))
+        test("__pycache__ excluded", not any("cached" in k for k in e_noise.pages))
+
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0
