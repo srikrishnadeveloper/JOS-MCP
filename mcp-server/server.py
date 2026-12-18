@@ -3299,10 +3299,45 @@ async def write_pages(ops: list[dict], reason: str = "") -> str:
     except GitHubWriteError as e:
         return f"Error: {e}"
 
-    # refresh the in-memory index for affected paths
+    # Refresh memory + local copies from the batch ops themselves — the
+    # payload written IS the truth (eventually-consistent re-reads bake
+    # staleness; filesystem scans find nothing since batch writes never
+    # touch local files). Without this, batch writes were INVISIBLE
+    # in-session until restart — caught by the wire round-trip test.
     engine = _get_engine()
-    engine._prune_deleted_pages()
-    engine._refresh_external_changes()
+    for entry in normalized:
+        rel = entry["path"]  # wiki/folder/name.md
+        parts = rel[len("wiki/"):].rsplit("/", 1)
+        folder = parts[0] if len(parts) == 2 else ""
+        stem = parts[-1][:-3] if parts[-1].endswith(".md") else parts[-1]
+        if entry["action"] == "delete":
+            key = engine.key_for(folder, stem)
+            engine.pages.pop(key, None)
+            local = WIKI_DIR / rel[len("wiki/"):]
+            try:
+                local.unlink(missing_ok=True)
+            except OSError:
+                pass
+        else:
+            try:
+                key = engine.key_for(folder, stem)
+                page = engine.pages.get(key)
+                if page is None:
+                    page = WikiPage(
+                        path=WIKI_DIR / folder / f"{stem}.md" if folder else WIKI_DIR / f"{stem}.md",
+                        stem=stem, folder=folder, title=stem, aliases=[], tags=[],
+                        content="", body="", size=0, frontmatter={},
+                    )
+                    engine.pages[key] = page
+                _refresh_page_in_engine(engine, page, entry["content"])
+            except Exception:
+                log.exception("[sync] batch refresh failed for %s", rel)
+            try:
+                local = WIKI_DIR / rel[len("wiki/"):]
+                local.parent.mkdir(parents=True, exist_ok=True)
+                local.write_text(entry["content"], encoding="utf-8")
+            except OSError:
+                pass
 
     commit_url = result.get("commit", {}).get("html_url", "")
     return f"Batch write applied: {result.get('operations', len(ops))} operation(s) in one atomic commit.\n{commit_url}"

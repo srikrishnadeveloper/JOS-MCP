@@ -122,6 +122,21 @@ async def run():
                 })
                 check("absent block refuses (nothing removed)", "not found" in t.lower() or "nothing removed" in t.lower(), t[:120])
 
+                # 5c. ATOMIC BATCH: write_pages multi-op in one commit —
+                # create a sibling + update the probe atomically, verify both.
+                t, _ = await call("write_pages", {"ops": [
+                    {"path": f"probe-rt/{probe_stem}-sibling", "action": "create", "content": "Sibling page.\n"},
+                    {"path": f"probe-rt/{probe_stem}", "action": "update", "content": f"{MARK1} batch-updated.\n"},
+                ], "reason": "roundtrip batch probe"})
+                check("write_pages batch over wire", "http" in t or "commit" in t.lower() or "batch" in t.lower() or "2" in t, t[:120])
+                await asyncio.sleep(2)
+                t = await read_until(f"probe-rt/{probe_stem}-sibling", "Sibling")
+                check("batch create visible", "Sibling" in t, t[:100])
+                t = await read_until(probe_rel, "batch-updated")
+                check("batch update visible", "batch-updated" in t, t[:100])
+                # cleanup sibling
+                await call("delete_page", {"name": f"probe-rt/{probe_stem}-sibling", "reason": "roundtrip probe cleanup", "force": True})
+
                 # 5b. TIME-TRAVEL self-verification: the probe's writes must be
                 # visible through the git lens — write-read consistency through
                 # history itself, not just the API echo.
