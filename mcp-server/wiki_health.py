@@ -193,11 +193,38 @@ def scan_wiki(root: Path) -> tuple[list[PageInfo], list[Issue], dict[str, int]]:
             orphan_count += 1
             issues.append(Issue("info", page.path, "orphan page (no inbound wikilinks)"))
 
+    # Near-duplicate detection: pages whose significant-word sets overlap
+    # heavily usually mean fragmented knowledge that should be merged or at
+    # least cross-linked. Months of incremental ingest produce these silently.
+    word_sets: dict[str, frozenset] = {}
+    for page in pages:
+        words = frozenset(
+            w for w in re.findall(r"[a-z0-9]+", page.body.lower()) if len(w) >= 4
+        )
+        if len(words) >= 30:  # tiny pages produce noise, not signal
+            word_sets[page.path] = words
+    paths = sorted(word_sets)
+    near_dupes = 0
+    for i in range(len(paths)):
+        for j in range(i + 1, len(paths)):
+            a, b = word_sets[paths[i]], word_sets[paths[j]]
+            union = len(a | b)
+            if not union:
+                continue
+            sim = len(a & b) / union
+            if sim >= 0.6:
+                near_dupes += 1
+                issues.append(Issue(
+                    "warning", paths[i],
+                    f"near-duplicate content ({sim:.0%} word overlap with {paths[j]}) — consider merging or cross-linking",
+                ))
+
     stats = {
         "pages": len(pages),
         "links": total_links,
         "broken_links": broken,
         "orphans": orphan_count,
+        "near_duplicates": near_dupes,
         "errors": sum(1 for i in issues if i.severity == "error"),
         "warnings": sum(1 for i in issues if i.severity == "warning"),
         "infos": sum(1 for i in issues if i.severity == "info"),
