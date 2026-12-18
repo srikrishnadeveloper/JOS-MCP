@@ -429,13 +429,21 @@ class WikiEngine:
             indexed_forms = {word}
             if len(word) >= 3:
                 indexed_forms |= self._prefix_index_matches(word)
+            # Per-word scoring takes the BEST single form per page, never the sum:
+            # big aggregate pages carry many inflected forms and would otherwise
+            # outscore the exact-match page by volume — exact (2.0) must always
+            # outrank expansion-only (max 1.5) for the same word.
+            best_per_page: dict[str, float] = defaultdict(float)
             for form in indexed_forms:
                 exact = form == word
                 for stem in self.word_index.get(form, set()):
-                    scores[stem] += 2.0 if exact else 1.5
-                    # Extra boost if word is in title/stem/tags
-                    if exact and stem in self.stem_words and word in self.stem_words[stem]:
-                        scores[stem] += 4.0
+                    val = 2.0 if exact else 1.5
+                    if val > best_per_page[stem]:
+                        best_per_page[stem] = val
+            for stem, val in best_per_page.items():
+                scores[stem] += val
+                if val == 2.0 and stem in self.stem_words and word in self.stem_words[stem]:
+                    scores[stem] += 4.0
 
         # Boost: exact phrase match in title
         for stem, page in self.pages.items():

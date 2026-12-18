@@ -1101,6 +1101,21 @@ Body text
     test("rename completes after retry", len(moved_ff) == 1)
 
 
+
+    print("\n47. Expansion accumulation cap (big-page precision)")
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        wc2 = Path(td) / "wiki"
+        wc2.mkdir()
+        # a big aggregate page with MANY inflected forms
+        (wc2 / "big-index.md").write_text("# Big Index\n\ncomponents reacts reactive reaction component reactions" * 10)
+        # a focused page about react itself
+        (wc2 / "react-guide.md").write_text("# React Guide\n\nreact component patterns and best practices")
+        ec = WikiEngine(wc2)
+        res = ec.search("react component")
+        test("exact-focused page outranks big aggregate", res and res[0]["page"] == "react-guide", str([r["page"] for r in res]))
+
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0
