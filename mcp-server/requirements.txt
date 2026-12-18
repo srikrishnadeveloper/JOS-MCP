@@ -6,3 +6,4 @@ PyYAML==6.0.2          # safe YAML frontmatter parsing for wiki metadata
 typing-extensions==4.16.0  # TypedDict output contracts; required by Pydantic on Python < 3.12
 html2text==2025.4.15
 trafilatura==2.4.0
+pypdf==7.4.1

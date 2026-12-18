@@ -3548,10 +3548,35 @@ async def ingest_url(url: str, folder: str = "sources", name: str = "", title: s
             conv.ignore_images = True
             conv.body_width = 0
             markdown = conv.handle(text)
+    elif "pdf" in ctype or (raw[:5] == b"%PDF-"):
+        try:
+            import io as _io
+            from pypdf import PdfReader as _PdfReader
+            reader = _PdfReader(_io.BytesIO(raw))
+            if len(reader.pages) > 200:
+                return f"Error: PDF has {len(reader.pages)} pages — too large to ingest in one page (max 200). Split it or ingest sections."
+            parts = []
+            for i, pg in enumerate(reader.pages):
+                try:
+                    parts.append(pg.extract_text() or "")
+                except Exception:
+                    parts.append("")
+            markdown = "\n\n".join(p for p in parts).strip()
+            if not page_title:
+                try:
+                    meta = reader.metadata
+                    if meta and meta.title:
+                        page_title = str(meta.title).strip()[:120]
+                except Exception:
+                    pass
+            if not markdown:
+                return "Error: the PDF yielded no extractable text — it may be scanned images (OCR is not supported)."
+        except Exception as e:
+            return f"Error: could not parse the PDF ({type(e).__name__})."
     elif "text" in ctype or "markdown" in ctype or not ctype:
         markdown = text
     else:
-        return f"Error: unsupported content-type `{ctype.split(';')[0]}` — only HTML and text can be ingested."
+        return f"Error: unsupported content-type `{ctype.split(';')[0]}` — HTML, text and PDF can be ingested."
 
     if not page_title:
         m = re.search(r"^#\s+(.+)$", markdown, re.MULTILINE)
@@ -3617,7 +3642,25 @@ async def ingest_url(url: str, folder: str = "sources", name: str = "", title: s
     _index_page_in_engine(engine, page)
 
     commit_url = result.get("commit", {}).get("html_url", "") if isinstance(result, dict) else ""
-    return f"Ingested `wiki/{folder}/{stem}.md` — **{page_title}** ({len(markdown)} chars).\n{commit_url}".strip()
+    # Orphan prevention: an unlinked source page is invisible to the wiki's
+    # graph — name the topically-closest existing pages so the agent can wire
+    # it in with one edit_lines call.
+    related: list[str] = []
+    try:
+        seen: set[str] = set()
+        for hit in engine.search(page_title, limit=6):
+            key = hit.get("page", "")
+            if key and key != engine.key_for(folder, stem) and key not in seen:
+                seen.add(key)
+                related.append(key)
+            if len(related) >= 3:
+                break
+    except Exception:
+        pass
+    link_hint = ""
+    if related:
+        link_hint = "\nRelated pages to link from: " + ", ".join(f"`{r}`" for r in related) + " — an ingested page with no inbound links is orphaned."
+    return f"Ingested `wiki/{folder}/{stem}.md` — **{page_title}** ({len(markdown)} chars).\n{commit_url}{link_hint}".strip()
 
 
 @mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True))
