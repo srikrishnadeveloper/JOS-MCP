@@ -335,11 +335,18 @@ class GitHubWriter:
             if not floor or sha == floor:
                 return sha, tree_sha
             cr = await self._api("GET", f"{self.base}/compare/{sha}...{floor}", headers=self.headers, timeout=20)
+            if cr.status_code == 200 and cr.json().get("status") in ("behind", "diverged"):
+                # decisive: the fetched tip includes our commit (or reality moved on) — accept
+                return sha, tree_sha
             if cr.status_code == 200 and cr.json().get("status") in ("ahead", "identical"):
                 # our own commit is strictly ahead of the fetched tip — replica lag
                 await asyncio.sleep(0.7 * (attempt + 1))
                 continue
-            return sha, tree_sha
+            # inconclusive — compare hit a lagging replica itself (404/error)
+            # exactly when our commit is too new for it; accepting here would
+            # leak the stale tip the floor exists to catch
+            await asyncio.sleep(0.7 * (attempt + 1))
+            continue
         raise GitHubWriteError(
             "GitHub branch-tip reads persistently stale (behind our own commit after retries) — retry the operation"
         )

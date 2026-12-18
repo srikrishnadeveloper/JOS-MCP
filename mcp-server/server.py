@@ -4459,12 +4459,31 @@ async def delete_page(name: str, reason: str, force: bool = False) -> str:
 # Local disk mirror — keeps wiki/ in sync during dev (Render FS is ephemeral)
 # ---------------------------------------------------------------------------
 
+
+def _absorb_self_write() -> None:
+    """Rebaseline the mtime snapshot after a server-initiated disk write.
+
+    Without this the auto-reload scan treats the server's own write as an
+    external change and REPLACES the engine mid-write-sequence — memory
+    updates already applied to the old instance are silently discarded
+    (observed live: renamed pages vanishing from memory right after a
+    successful rename). Write+absorb is synchronous, so no read can
+    interleave inside it."""
+    global _mtime_snapshot
+    try:
+        snap = _wiki_mtime_snapshot()
+        if snap is not None:
+            _mtime_snapshot = snap
+    except OSError:
+        pass
+
 def _write_local_copy(folder: str, name: str, content: str) -> None:
     """Mirror a GitHub write to the local wiki/ tree (best-effort, non-fatal)."""
     try:
         local_path = _local_page_path(folder, name)
         local_path.parent.mkdir(parents=True, exist_ok=True)
         local_path.write_text(content, encoding="utf-8")
+        _absorb_self_write()
         # Sync memory mtime to the write — otherwise every scan sees a mismatch
         # and wastefully deindex+reindexes every just-written page (the content
         # is identical; pure churn). Safe ordering: memory content was already
@@ -4487,6 +4506,7 @@ def _delete_local_copy(folder: str, name: str) -> None:
         local_path = _local_page_path(folder, name)
         if local_path.exists():
             local_path.unlink()
+            _absorb_self_write()
     except Exception as exc:
         log.warning("[local-sync] failed to delete %s/%s.md: %s", folder, name, exc)
 
