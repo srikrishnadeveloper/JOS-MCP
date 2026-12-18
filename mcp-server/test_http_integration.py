@@ -171,6 +171,30 @@ async def run():
                 except Exception as e:
                     # MCP error responses are also acceptable graceful failure
                     check(f"{tool} fails gracefully without creds", True)
+            # --- MCP resources over the wire ---
+            res = await session.list_resources()
+            uris = [str(r.uri) for r in res.resources]
+            check("resources/list includes wiki://index", "wiki://index" in uris)
+            tmpl = await session.list_resource_templates()
+            check("page resource template present", any("page" in str(t.uriTemplate) for t in tmpl.resourceTemplates))
+            idx = await session.read_resource("wiki://index")
+            idx_txt = idx.contents[0].text if idx.contents else ""
+            check("wiki://index resource non-empty", len(idx_txt) > 50)
+            pg = await session.read_resource("wiki://page/profile")
+            pg_txt = pg.contents[0].text if pg.contents else ""
+            check("wiki://page/profile resource non-empty", len(pg_txt) > 50)
+            priv_ok, priv_detail = True, ""
+            try:
+                pv = await session.read_resource("wiki://page/secrets/probe-secret")
+                pv_txt = pv.contents[0].text if pv.contents else ""
+                if "secretmarker" in pv_txt.lower():
+                    priv_ok, priv_detail = False, "marker content served via resource"
+                elif len(pv_txt) > 100:
+                    priv_ok, priv_detail = False, f"private resource returned {len(pv_txt)} chars"
+            except Exception:
+                pass
+            check("privacy boundary holds on resources", priv_ok, priv_detail)
+
 
 async def main():
     await run()
