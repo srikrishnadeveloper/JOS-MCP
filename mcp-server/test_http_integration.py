@@ -111,7 +111,14 @@ async def run():
                 ("page_history", {"name": "probe-secret"}),
                 ("read_page_version", {"name": "probe-secret", "sha": "abc123"}),
             ]:
-                t, _ = await call(tool, args)
+                t, r = await call(tool, args)
+                # Vacuous-pass guard: an unregistered/broken tool errors out, and
+                # the error text contains no markers — a "pass" that proves nothing.
+                # The recent_changes decorator-eating incident shipped exactly this way.
+                if "unknown tool" in t.lower() or "not found" in t.lower() and "tool" in t.lower():
+                    leak_free = False
+                    leak_detail = f"{tool} vector VACUOUS — tool errored: {t[:60]}"
+                    break
                 # case-insensitive check on the distinctive substring: matches the
                 # uppercase content marker but NOT the lowercase query echo —
                 # a naive 'xyzzy' check false-positives on "No results for 'xyzzy'"
