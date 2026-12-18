@@ -12,6 +12,7 @@ A personal knowledge base maintained by an LLM agent. Raw sources are read once;
 
 ### Layer 1: Raw Sources (`raw/`)
 - Immutable source files. Read only — never modify.
+- Not shipped with the repo (it is your private data): create `raw/` locally — it is gitignored.
 - Copy exports here from Downloads, cloud takeout, etc.
 - Gitignored by default.
 

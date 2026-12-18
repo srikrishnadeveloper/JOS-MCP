@@ -223,8 +223,7 @@ Fixed and covered by regression tests:
 | **Problem** | Comment says write tools enable "images"; image/JOS pipeline was removed from opensource. |
 | **Fix** | Change comment to list actual write tools only. |
 
-### DOC-003 — `PRIVACY_AUDIT.md` references missing files
-
+### DOC-003 — `PRIVACY_AUDIT.md` references missing files [VERIFIED FIXED 2026-12-18 — PRIVACY_AUDIT.md no longer references the removed files]
 | Field | Detail |
 |-------|--------|
 | **Files** | `docs/PRIVACY_AUDIT.md` |
@@ -267,8 +266,7 @@ Fixed and covered by regression tests:
 | **Problem** | `name` like `foo/bar` becomes `wiki/{folder}/foo/bar.md` — not path traversal but bypasses single-segment assumptions. |
 | **Fix** | Reject `/` and `\` in `name` (and each `folder` segment). |
 
-### DOC-004 — FastMCP `instructions` overstate write visibility on cloud
-
+### DOC-004 — FastMCP `instructions` overstate write visibility on cloud [VERIFIED FIXED 2026-12-18 — instructions now say writes are visible via search/read, accurate since IDX-001 (index refreshes on write)]
 | Field | Detail |
 |-------|--------|
 | **Files** | `mcp-server/server.py` — `FastMCP(..., instructions=...)` (~463–464) |
@@ -289,8 +287,7 @@ Fixed and covered by regression tests:
 | **Problem** | Intentional dev bypass; if set on Render by mistake, all redaction and private-page hiding is disabled. |
 | **Fix** | Refuse to start HTTP transport when this env is set; or ignore on non-localhost. |
 
-### DOC-005 — `create_page` docstring lists folders not in demo wiki
-
+### DOC-005 — `create_page` docstring lists folders not in demo wiki [VERIFIED FIXED 2026-12-18 — create_page docstring uses generic examples, no stale folder list]
 | Field | Detail |
 |-------|--------|
 | **Files** | `server.py` — `create_page` docstring (~1112–1113) |
@@ -407,16 +404,14 @@ Fixed and covered by regression tests:
 | **Problem** | No connection pooling; extra latency on write-heavy sessions. |
 | **Fix** | Shared client on `GitHubWriter` instance. |
 
-### DOC-006 — `create_page` folder not validated (only strip)
-
+### DOC-006 — `create_page` folder not validated (only strip) [DOCUMENTED BEHAVIOR 2026-12-18 — nested folder paths are intentional and documented in the create_page docstring ('work/notes')]
 | Field | Detail |
 |-------|--------|
 | **Files** | `server.py`, `writer.py` |
 | **Problem** | Slashes in `folder` create nested paths (`people/sub`); may be intended but undocumented. |
 | **Fix** | Document or restrict to single path segment. |
 
-### DOC-007 — `resource_index` missing newline before next decorator
-
+### DOC-007 — `resource_index` missing newline before next decorator [NON-ISSUE 2026-12-18 — blank-line separated in current source]
 | Field | Detail |
 |-------|--------|
 | **Files** | `server.py` ~1035–1036 |
@@ -437,8 +432,7 @@ Fixed and covered by regression tests:
 | **Problem** | No max length on page `content` or memory text — huge payloads can exhaust RAM, DB, or GitHub API. |
 | **Fix** | Cap writes (e.g. 512 KB/page, 4 KB/memory). |
 
-### DOC-008 — `CLAUDE.md` references `raw/` layer not in public repo
-
+### DOC-008 — `CLAUDE.md` references `raw/` layer not in public repo [VERIFIED FIXED 2026-12-18 — CLAUDE.md now states raw/ is user-created locally and gitignored by design]
 | Field | Detail |
 |-------|--------|
 | **Files** | `CLAUDE.md` |

@@ -2114,6 +2114,38 @@ async def move_page(name: str, new_folder: str, reason: str = "") -> str:
 # --- Admin tools ---
 
 @mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+def wiki_health_check() -> str:
+    """Structural health report for the wiki vault.
+
+    Runs the offline wiki-health scanner: broken wikilinks, malformed or
+    duplicate frontmatter, missing titles, empty pages, escaped wikilinks,
+    leftover demo markers, and — critically for a personal vault — possible
+    committed secrets (API keys, tokens) that should be redacted before
+    publishing. Read-only; use it after a batch of writes or before publishing.
+    """
+    try:
+        import wiki_health
+        _pages, issues, stats = wiki_health.scan_wiki(WIKI_DIR)
+    except Exception as exc:  # scanner failure must not kill the tool
+        return f"Wiki health scan failed: {exc}"
+    lines = [
+        f"Wiki health: {stats['pages']} pages, {stats['links']} wikilinks, "
+        f"{stats['errors']} errors, {stats['warnings']} warnings"
+    ]
+    # Bounded output: cap shown issues explicitly rather than flooding context.
+    CAP = 50
+    shown = [i for i in issues if i.severity != "info"][:CAP]
+    for issue in shown:
+        lines.append(f"{issue.severity.upper():7} {issue.path}: {issue.message}")
+    non_info = sum(1 for i in issues if i.severity != "info")
+    if non_info > CAP:
+        lines.append(f"({non_info - CAP} further issues hidden — fix the first batch and re-run)")
+    if non_info == 0:
+        lines.append("No structural problems found.")
+    return sanitize.redact("\n".join(lines))
+
+
+@mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def list_folders() -> str:
     """List all wiki folders with page counts."""
     engine = _get_engine()

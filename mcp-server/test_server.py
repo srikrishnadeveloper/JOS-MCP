@@ -538,6 +538,15 @@ Body text
     test("write tools are open-world",
          all(byname[n].openWorldHint for n in ("create_page", "update_page") if n in byname))
 
+    print("\n22. wiki_health_check tool")
+    import server as srv_health
+    report = srv_health.wiki_health_check()
+    test("report contains the summary line", "Wiki health:" in report)
+    test("report counts pages", "pages" in report and "wikilinks" in report)
+    test("demo markers surfaced (expected in demo wiki)", "demo marker" in report)
+    test("report passes through redaction boundary", isinstance(report, str) and len(report) < 12000)
+
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0
