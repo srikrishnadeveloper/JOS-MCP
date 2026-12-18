@@ -2212,6 +2212,57 @@ async def append_to_page(name: str, content: str, heading: str = "") -> str:
     return f"Appended to {rel_path} ({target})\n{commit_url}{notion_note}{link_warning}"
 
 
+@mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True))
+async def replace_section(name: str, heading: str, content: str) -> str:
+    """Replace the body of ONE section in a page — targeted editing without full-page rewrite.
+
+    update_page requires resubmitting the entire page: token-expensive for the
+    client and one bad generation away from destroying everything outside the
+    intended edit. replace_section touches only the named section; the rest of
+    the page is byte-identical. Fails closed when the heading doesn't exist,
+    listing the available ones — never silently creates or mistargets.
+
+    Args:
+        name:    page stem or alias.
+        heading: section heading text (case-insensitive, no leading '#').
+        content: replacement body for that section.
+    """
+    if not content or not content.strip():
+        return "Error: empty content would hollow out the section — if removal is intended, say so explicitly."
+    if not heading or not heading.strip():
+        return "Error: heading is required."
+    if get_writer is None:
+        return "Error: write tools not available."
+    try:
+        writer = get_writer()
+    except GitHubWriteError as e:
+        return f"Error: {e}"
+    engine = _get_engine()
+    page = engine.get_page(name)
+    if not page:
+        return f"Page not found: {name}"
+    if msg := _write_guard_page(page):
+        return f"Error: {msg}"
+    rel_path = _rel_path_for(page)
+    try:
+        result = await writer.replace_section_in_wiki_page(rel_path, heading.strip(), content)
+    except GitHubWriteError as e:
+        return f"Error: {e}"
+    try:
+        refreshed = await writer.get_file(rel_path)
+    except Exception as exc:
+        log.warning("[sync] failed to re-read section-replaced page %s: %s", rel_path, exc)
+        refreshed = None
+    if refreshed:
+        full_content, _ = refreshed
+        _refresh_page_in_engine(engine, page, full_content)
+        _write_local_copy(page.folder, page.stem, full_content)
+    commit_url = result.get("commit", {}).get("html_url", "")
+    notion_note = await _maybe_notion_push(rel_path)
+    link_warning = _broken_links_warning(engine, content)
+    return f"Replaced section '{heading}' in {rel_path}\n{commit_url}{notion_note}{link_warning}"
+
+
 @mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=True))
 async def delete_page(name: str, reason: str, force: bool = False) -> str:
     """Delete a wiki page. A reason is required for the audit log.

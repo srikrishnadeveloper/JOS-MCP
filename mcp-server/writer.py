@@ -265,6 +265,29 @@ class GitHubWriter:
             msg += f" ({heading[:50]})"
         return await self.put_file(rel_path, new_content, msg, sha=sha)
 
+    async def replace_section_in_wiki_page(
+        self,
+        rel_path: str,
+        heading: str,
+        content: str,
+    ) -> dict:
+        """Replace the body of one section, atomically with the usual contents-API write."""
+        existing = await self.get_file(rel_path)
+        if existing is None:
+            raise GitHubWriteError(f"Page not found on GitHub: {rel_path}")
+        current, sha = existing
+        new_content = _replace_section_body(current, heading, content)
+        if new_content is None:
+            available = [t for _, _, t in _iter_headings_fence_aware(current.splitlines())]
+            hint = ", ".join(f"'{t}'" for t in available[:12]) or "(no headings in page)"
+            raise GitHubWriteError(f"Section '{heading}' not found in {rel_path}. Available: {hint}")
+        if new_content.startswith("---"):
+            new_content = _update_meta_on_write(new_content, _body_without_frontmatter(new_content))
+        validate_wiki_markup(new_content)
+        _enforce_page_size(new_content)
+        msg = f"chatgpt: replace section '{heading[:50]}' in {rel_path}"
+        return await self.put_file(rel_path, new_content, msg, sha=sha)
+
     async def delete_wiki_page(self, rel_path: str, reason: str) -> dict:
         existing = await self.get_file(rel_path)
         if existing is None:
@@ -819,6 +842,60 @@ def _append_under_heading(current: str, new_text: str, heading: str | None) -> s
 
     # Heading not found — create new section at end
     return current.rstrip() + f"\n\n## {heading}\n\n" + new_text.rstrip() + "\n"
+
+
+def _iter_headings_fence_aware(lines: list[str]):
+    """Yield (line_index, level, text) for markdown headings, skipping fenced code.
+
+    A `# comment` inside a ```python block is not a section heading — scanners
+    that ignore fences misplace inserts and replacements in code-heavy pages.
+    Handles ``` and ~~~ fences, fixed indent up to 3 spaces per CommonMark.
+    """
+    in_fence = False
+    fence_marker = ""
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            marker = stripped[:3]
+            if not in_fence:
+                in_fence = True
+                fence_marker = marker
+            elif marker == fence_marker:
+                in_fence = False
+            continue
+        if in_fence:
+            continue
+        if stripped.startswith("#"):
+            level = len(stripped) - len(stripped.lstrip("#"))
+            text = stripped.lstrip("#").strip()
+            yield i, level, text
+
+
+def _replace_section_body(current: str, heading: str, new_body: str) -> str | None:
+    """Replace a section's body, keeping the heading line and any subsections intact.
+
+    The section boundary is the next heading of the SAME-or-higher level — a
+    deeper (more-#) subsection belongs to the section being replaced and is
+    preserved only when it falls outside the replaced body region... no:
+    replacing a section's body means the prose between the heading and the
+    next same-or-higher heading; SUBSECTIONS in between are part of that
+    region and are replaced along with it. Returns None when the heading
+    doesn't exist — never silently creates or mistargets.
+    """
+    lines = current.splitlines()
+    target = heading.lower().lstrip("# ").strip()
+    headings = list(_iter_headings_fence_aware(lines))
+
+    for idx, (i, level, text) in enumerate(headings):
+        if text.lower() == target:
+            end = len(lines)
+            for j, lvl2, _ in headings[idx + 1:]:
+                if lvl2 <= level:
+                    end = j
+                    break
+            new_lines = lines[:i + 1] + ["", new_body.rstrip(), ""] + lines[end:]
+            return "\n".join(new_lines).rstrip() + "\n"
+    return None
 
 
 # ------------------------------------------------------------------------

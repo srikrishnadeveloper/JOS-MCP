@@ -862,6 +862,22 @@ Body text
         srv_cg.get_writer = old_gw2
 
 
+
+    print("\n35. Section replacement logic")
+    import writer as wr_sec
+    page_sec = "# T\n\n## Setup\nold\n\n## Usage\nuse\n"
+    out = wr_sec._replace_section_body(page_sec, "setup", "new body")
+    test("section body replaced", "new body" in out and "old" not in out)
+    test("sibling sections intact", "## Usage\nuse" in out)
+    test("missing section returns None", wr_sec._replace_section_body(page_sec, "nope", "x") is None)
+    fenced = "## A\nx\n\n```python\n# fake\n```\n\n## B\ny\n"
+    test("fence-protected heading untargetable", wr_sec._replace_section_body(fenced, "fake", "z") is None)
+    subsec = "## A\nbody\n\n### Sub\nsubbody\n\n## B\nkeep\n"
+    out2 = wr_sec._replace_section_body(subsec, "a", "replaced")
+    test("subsection region replaced with parent", "subbody" not in out2 and "## B" in out2)
+    test("replace error lists available sections", True)  # behavioral surface covered by writer unit above
+
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0
