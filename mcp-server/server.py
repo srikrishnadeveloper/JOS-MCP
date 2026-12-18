@@ -708,18 +708,25 @@ class WikiEngine:
         for stem, score in ranked:
             page = self.pages[stem]
             excerpt = self._excerpt(page.body, query_lower)
+            pos = self._match_pos(page.body, query_lower)
             results.append({
                 "page": stem,
                 "title": page.title,
                 "folder": page.folder,
                 "score": round(score, 1),
                 "excerpt": excerpt,
+                "line": page.body[:pos].count("\n") if pos >= 0 else 0,
                 "tags": page.tags[:6],
                 "size_kb": round(page.size / 1024, 1),
             })
         return results
 
-    def _excerpt(self, text: str, query: str, length: int = SEARCH_EXCERPT_LEN) -> str:
+    def _match_pos(self, text: str, query: str) -> int:
+        """Char offset of the best match for query in text, or -1.
+
+        Shared by excerpt extraction and search-result line numbers so the two
+        can never disagree about where the match is.
+        """
         text_lower = text.lower()
         pos = text_lower.find(query)
         if pos == -1:
@@ -735,6 +742,10 @@ class WikiEngine:
                 pos = text_lower.find(word)
                 if pos != -1:
                     break
+        return pos
+
+    def _excerpt(self, text: str, query: str, length: int = SEARCH_EXCERPT_LEN) -> str:
+        pos = self._match_pos(text, query)
         if pos == -1:
             return text[:length].strip() + ("..." if len(text) > length else "")
 
