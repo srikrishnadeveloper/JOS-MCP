@@ -1247,7 +1247,7 @@ mcp_server = FastMCP(
         "in place, remove_lines to delete an exact block, write_pages to apply "
         "many create/update/delete operations in ONE atomic commit — prefer it "
         "for ingests and reorganizations that touch several pages. "
-        "Prefer append_to_page, replace_section, or remove_lines over update_page for small "
+        "Prefer append_to_page, replace_section, or remove_lines, update_page_meta (tags/aliases) over update_page for small "
         "edits — full replacement risks losing content you haven't read. "
         "Writes commit to GitHub; changes are visible via search/read."
     ),
