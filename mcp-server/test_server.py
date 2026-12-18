@@ -1347,6 +1347,9 @@ Body text
     import pathlib as _pl
     _wsrc = _pl.Path(__file__).parent.joinpath("writer.py").read_text()
     test("writer free of charset-strip bug", 'name = name.strip(" /.md")' not in _wsrc, "mangles leading m/d stems")
+    test("writer has branch-tip freshness floor", "_fetch_tip" in _wsrc and "_last_tip_sha" in _wsrc, "stale-replica protection")
+    test("git-data ops route through freshness floor", _wsrc.count("await self._fetch_tip(client)") == 4, "all four atomic ops must use it")
+    test("no inline tip reads remain", 'tip_sha = tip["sha"]' not in _wsrc, "pre-write tree hazard")
 
     # 50a. created pages carry schema-convention date fields (caught by live probe:
     #      create regenerated frontmatter wholesale and dropped created/updated)
