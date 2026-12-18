@@ -197,6 +197,7 @@ class GitHubWriter:
         self._client: httpx.AsyncClient | None = None
         self._client_loop: asyncio.AbstractEventLoop | None = None
         self._write_locks: dict[int, _ReentrantAsyncLock] = {}
+        self._last_tip_sha: str | None = None
 
     def _write_lock(self) -> _ReentrantAsyncLock:
         """One serialization point per event loop — concurrent write calls from
@@ -285,6 +286,38 @@ class GitHubWriter:
         return base64.b64decode(r.json()["content"]).decode("utf-8")
 
     @_serialized
+    async def _fetch_tip(self, client: httpx.AsyncClient) -> tuple[str, str]:
+        """GET the branch tip, retrying through GitHub read-replica lag.
+
+        After our own write the ref IS at least at our commit — a read showing
+        anything older is a stale replica, not reality. Dependent git-data
+        operations (move-then-move-back within seconds) otherwise build on a
+        pre-write tree and fail with phantom 'not found' / 'already exists'
+        errors — observed live in the write round-trip. When the fetched sha
+        differs from our last write, the compare API decides: 'ahead' means the
+        fetched tip is BEHIND our own commit (stale — retry); anything else
+        means it includes or has diverged from our commit (accept as reality).
+        """
+        for attempt in range(6):
+            r = await client.get(f"{self.base}/commits/{self.branch}", headers=self.headers, timeout=20)
+            if r.status_code >= 400:
+                raise _github_api_error("GET", f"commits/{self.branch}", r)
+            tip = r.json()
+            sha = tip["sha"]
+            tree_sha = tip["commit"]["tree"]["sha"]
+            floor = self._last_tip_sha
+            if not floor or sha == floor:
+                return sha, tree_sha
+            cr = await client.get(f"{self.base}/compare/{sha}...{floor}", headers=self.headers, timeout=20)
+            if cr.status_code == 200 and cr.json().get("status") in ("ahead", "identical"):
+                # our own commit is strictly ahead of the fetched tip — replica lag
+                await asyncio.sleep(0.7 * (attempt + 1))
+                continue
+            return sha, tree_sha
+        raise GitHubWriteError(
+            "GitHub branch-tip reads persistently stale (behind our own commit after retries) — retry the operation"
+        )
+
     async def put_file(
         self,
         path: str,
@@ -312,6 +345,9 @@ class GitHubWriter:
         if r.status_code >= 400:
             raise _github_api_error("PUT", path, r)
         data = r.json()
+        _commit = data.get("commit") or {}
+        if _commit.get("sha"):
+            self._last_tip_sha = _commit["sha"]
         # The exact payload just written IS the synchronous truth — GitHub's
         # contents API is eventually consistent for seconds after a write, so
         # callers re-reading immediately can receive pre-write content and bake
@@ -334,7 +370,11 @@ class GitHubWriter:
         )
         if r.status_code >= 400:
             raise _github_api_error("DELETE", path, r)
-        return r.json()
+        data = r.json()
+        _commit = data.get("commit") or {}
+        if _commit.get("sha"):
+            self._last_tip_sha = _commit["sha"]
+        return data
 
     # -------------------------------------------------------------------
     # High-level wiki helpers (called by server.py MCP tools)
@@ -742,12 +782,7 @@ class GitHubWriter:
         client = await self._http_client()
 
         # 1. branch tip + full tree
-        r = await client.get(f"{self.base}/commits/{self.branch}", headers=self.headers, timeout=20)
-        if r.status_code >= 400:
-            raise _github_api_error("GET", f"commits/{self.branch}", r)
-        tip = r.json()
-        tip_sha = tip["sha"]
-        tree_sha = tip["commit"]["tree"]["sha"]
+        tip_sha, tree_sha = await self._fetch_tip(client)
         r = await client.get(
             f"{self.base}/git/trees/{tree_sha}",
             params={"recursive": "1"},
@@ -836,6 +871,7 @@ class GitHubWriter:
             return await self.write_pages_atomic(ops, message=message, _attempt=_attempt + 1)
         if r.status_code >= 400:
             raise _github_api_error("PATCH", f"git/refs/heads/{self.branch}", r)
+        self._last_tip_sha = commit_sha
         written_contents = {op["path"]: op.get("_final_content") for op in ops if op["action"] != "delete"}
         return {"commit": {"sha": commit_sha, "html_url": self.base.replace("api.github.com/repos", "github.com") + f"/commit/{commit_sha}"}, "operations": len(ops), "written_contents": written_contents}
 
@@ -861,12 +897,7 @@ class GitHubWriter:
         client = await self._http_client()
 
         # 1. branch tip commit + its tree
-        r = await client.get(f"{self.base}/commits/{self.branch}", headers=self.headers, timeout=20)
-        if r.status_code >= 400:
-            raise _github_api_error("GET", f"commits/{self.branch}", r)
-        tip = r.json()
-        tip_sha = tip["sha"]
-        tree_sha = tip["commit"]["tree"]["sha"]
+        tip_sha, tree_sha = await self._fetch_tip(client)
 
         # 2. full recursive tree — blob SHAs let us move files without refetching content
         r = await client.get(
@@ -952,6 +983,7 @@ class GitHubWriter:
                 log.info("rename conflict — retrying against fresh branch tip (attempt %d)", _attempt + 1)
                 return await self.rename_wiki_folder_atomic(old_folder, new_folder, reason, _attempt + 1)
             raise _github_api_error("PATCH", f"git/refs/heads/{self.branch}", r)
+        self._last_tip_sha = new_commit_sha
         return moved
 
     @_serialized
@@ -977,12 +1009,7 @@ class GitHubWriter:
 
         client = await self._http_client()
 
-        r = await client.get(f"{self.base}/commits/{self.branch}", headers=self.headers, timeout=20)
-        if r.status_code >= 400:
-            raise _github_api_error("GET", f"commits/{self.branch}", r)
-        tip = r.json()
-        tip_sha = tip["sha"]
-        tree_sha = tip["commit"]["tree"]["sha"]
+        tip_sha, tree_sha = await self._fetch_tip(client)
 
         r = await client.get(
             f"{self.base}/git/trees/{tree_sha}",
@@ -1079,6 +1106,7 @@ class GitHubWriter:
                     "nothing was mutated; retry the operation to rebuild against the fresh state"
                 )
             raise _github_api_error("PATCH", f"git/refs/heads/{self.branch}", r)
+        self._last_tip_sha = new_commit_sha
 
     @_serialized
     async def delete_wiki_folder_atomic(self, folder: str, reason: str, _attempt: int = 1) -> list[str]:
@@ -1100,12 +1128,7 @@ class GitHubWriter:
         base = f"wiki/{folder}"
         client = await self._http_client()
 
-        r = await client.get(f"{self.base}/commits/{self.branch}", headers=self.headers, timeout=20)
-        if r.status_code >= 400:
-            raise _github_api_error("GET", f"commits/{self.branch}", r)
-        tip = r.json()
-        tip_sha = tip["sha"]
-        tree_sha = tip["commit"]["tree"]["sha"]
+        tip_sha, tree_sha = await self._fetch_tip(client)
 
         r = await client.get(
             f"{self.base}/git/trees/{tree_sha}",
@@ -1169,6 +1192,7 @@ class GitHubWriter:
                 log.info("delete conflict — retrying against fresh branch tip (attempt %d)", _attempt + 1)
                 return await self.delete_wiki_folder_atomic(folder, reason, _attempt + 1)
             raise _github_api_error("PATCH", f"git/refs/heads/{self.branch}", r)
+        self._last_tip_sha = new_commit_sha
         return [e["path"] for e in victims]
 
 
