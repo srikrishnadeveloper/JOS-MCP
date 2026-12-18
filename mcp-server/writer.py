@@ -218,6 +218,50 @@ class GitHubWriter:
         content = base64.b64decode(data["content"]).decode("utf-8")
         return content, data["sha"]
 
+    async def get_file_history(self, path: str, limit: int = 10) -> list[dict]:
+        """Commit history for one file — the git-backed time dimension of the wiki.
+        Read-only; uses the same token as writes. Newest first."""
+        _check_repo_path(path)
+        client = await self._http_client()
+        r = await client.get(
+            f"{self.base}/commits",
+            params={"path": path, "sha": self.branch, "per_page": min(max(limit, 1), 50)},
+            headers=self.headers,
+            timeout=20,
+        )
+        if r.status_code >= 400:
+            raise _github_api_error("GET", f"commits?path={path}", r)
+        out = []
+        for c in r.json():
+            commit = c.get("commit", {})
+            out.append({
+                "sha": c.get("sha", "")[:10],
+                "date": (commit.get("committer") or {}).get("date", ""),
+                "message": (commit.get("message") or "").split("\n", 1)[0][:120],
+                "url": c.get("html_url", ""),
+            })
+        return out
+
+    async def get_file_at_ref(self, path: str, ref: str) -> str | None:
+        """File content at a specific commit/branch/tag — time-travel reads.
+        A page's past content is part of its history; privacy gates apply at
+        the tool layer exactly as for current reads."""
+        _check_repo_path(path)
+        if not re.fullmatch(r"[A-Za-z0-9._/-]{1,120}", ref or ""):
+            raise GitHubWriteError(f"invalid ref: {ref!r}")
+        client = await self._http_client()
+        r = await client.get(
+            f"{self.base}/contents/{path}",
+            params={"ref": ref},
+            headers=self.headers,
+            timeout=20,
+        )
+        if r.status_code == 404:
+            return None
+        if r.status_code >= 400:
+            raise _github_api_error("GET", f"{path}@{ref}", r)
+        return base64.b64decode(r.json()["content"]).decode("utf-8")
+
     @_serialized
     async def put_file(
         self,

@@ -1710,6 +1710,82 @@ def pages_by_tag(tag: str, limit: int = 30) -> dict[str, Any]:
     structured_output=True,
     annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
 )
+@mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
+async def page_history(name: str, limit: int = 10) -> str:
+    """Show the git commit history of a wiki page — when it changed and why.
+
+    The wiki is git-backed, so every write leaves a commit: this is the real
+    time dimension, far more precise than file mtimes. Pair with
+    read_page_version to see what the page actually said at any point.
+
+    Args:
+        name:  Page identifier — stem, title, or alias.
+        limit: Max commits to return (1..50, default 10).
+
+    Requires GitHub credentials (the same token write tools use); read-only.
+    """
+    # Privacy before credentials: never even reach for the network on a
+    # private page — and the wire-level privacy probes stay non-vacuous.
+    engine = _get_engine()
+    page = engine.get_page(name)
+    if not page:
+        return f"Page not found: {name}"
+    if sanitize.is_private(page):
+        return sanitize.private_placeholder(page)
+    writer, err = _require_writer()
+    if err:
+        return err
+    limit = max(1, min(50, limit))
+    rel = _rel_path_for(page)
+    try:
+        rows = await writer.get_file_history(rel, limit=limit)
+    except GitHubWriteError as e:
+        return f"Error: {e}"
+    if not rows:
+        return f"No commit history found for `{rel}` — the page may predate git tracking."
+    lines = [f"**History of `{page.stem}`** — {len(rows)} commit(s), newest first\n"]
+    for r in rows:
+        date = r["date"][:10] if r["date"] else "?"
+        lines.append(f"- `{r['sha']}` {date} — {r['message']}")
+    lines.append("\nUse read_page_version with a sha to read the page at that commit.")
+    return "\n".join(lines)
+
+
+@mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
+async def read_page_version(name: str, sha: str) -> str:
+    """Read a wiki page as it existed at a specific commit — time-travel reads.
+
+    Args:
+        name: Page identifier — stem, title, or alias.
+        sha:  Commit sha (short or full) from page_history.
+
+    Privacy gates apply exactly as for current reads: a private page's past
+    content is just as private as its present.
+    """
+    # Privacy before credentials: never even reach for the network on a
+    # private page — and the wire-level privacy probes stay non-vacuous.
+    engine = _get_engine()
+    page = engine.get_page(name)
+    if not page:
+        return f"Page not found: {name}"
+    if sanitize.is_private(page):
+        return sanitize.private_placeholder(page)
+    writer, err = _require_writer()
+    if err:
+        return err
+    if not sha or not sha.strip():
+        return "Error: sha is required — call page_history first to list commits."
+    rel = _rel_path_for(page)
+    try:
+        content = await writer.get_file_at_ref(rel, sha.strip())
+    except GitHubWriteError as e:
+        return f"Error: {e}"
+    if content is None:
+        return f"No version of `{rel}` at `{sha}` — the page may not have existed yet, or the sha is wrong."
+    redacted = sanitize.redact(content)
+    return _truncate(f"# {page.title} @ {sha[:10]}\n\n{redacted}", max_chars=MAX_RESPONSE_CHARS)
+
+
 def recent_changes(days: int = 7, limit: int = 20) -> dict[str, Any]:
     """List wiki pages modified within the last N days, newest first.
 

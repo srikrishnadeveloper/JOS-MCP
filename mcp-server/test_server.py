@@ -1286,6 +1286,16 @@ Body text
     test("demo fingerprint does not false-positive on arbitrary dirs",
          not srv._demo_fingerprint(Path("/tmp")), "overly broad fingerprint")
 
+    # 54. Time-travel privacy-first ordering: the privacy gate must precede the
+    #     credentials check — otherwise wire probes are vacuous AND private
+    #     pages trigger network calls they never should.
+    for _tn in ("page_history", "read_page_version"):
+        _ti = _src.find(f"async def {_tn}(")
+        _tj = _src.find("\n@mcp_server.tool", _ti + 20)
+        _tb = _src[_ti:_tj if _tj != -1 else len(_src)]
+        _pi, _ci = _tb.find("is_private"), _tb.find("_require_writer")
+        test(f"{_tn} privacy gate precedes creds check", 0 < _pi < _ci, "ordering regression — vacuous privacy")
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0

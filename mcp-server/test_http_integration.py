@@ -106,6 +106,10 @@ async def run():
                 ("suggest_links", {"name": "probe-secret"}),
                 ("recent_changes", {"days": 9999}),
                 ("list_tags", {}),
+                # time-travel must not become a privacy bypass: a private page's
+                # PAST content is just as private as its present
+                ("page_history", {"name": "probe-secret"}),
+                ("read_page_version", {"name": "probe-secret", "sha": "abc123"}),
             ]:
                 t, _ = await call(tool, args)
                 # case-insensitive check on the distinctive substring: matches the
@@ -120,7 +124,7 @@ async def run():
                     leak_detail = f"{tool} leaked the page NAME"
                 if leak_detail:
                     break
-            check("privacy boundary holds over the wire (15 probe vectors)", leak_free, leak_detail)
+            check("privacy boundary holds over the wire (17 probe vectors)", leak_free, leak_detail)
             t, _ = await call("suggest_links", {"name": "profile"})
             check("suggest_links works", len(t) > 10)
             t, _ = await call("get_graph", {"focus": "profile"})
@@ -146,6 +150,9 @@ async def run():
                 ("write_pages", {"ops": [{"path": "topics/x", "action": "create", "content": "y"}]}),
                 ("notion_sync_push", {}),
                 ("notion_sync_pull", {}),
+                # time-travel reads need the same GitHub creds — graceful without
+                ("page_history", {"name": "profile"}),
+                ("read_page_version", {"name": "profile", "sha": "abc123"}),
             ]:
                 try:
                     t, r = await call(tool, args)
