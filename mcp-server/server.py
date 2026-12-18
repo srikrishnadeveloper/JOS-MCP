@@ -661,6 +661,22 @@ class WikiEngine:
             if query_lower in page.title_lower:
                 scores[stem] += 8.0
 
+        # Boost: query words matching curated aliases. Aliases are hand-authored
+        # synonyms ("college" for the academics overview) — the strongest
+        # vocabulary signal in the wiki, and the fix for queries whose natural
+        # phrasing never appears verbatim in the target page's body.
+        for stem in list(scores.keys()):
+            page = self.pages.get(stem)
+            if not page or not page.aliases:
+                continue
+            alias_text = " ".join(a.lower() for a in page.aliases if isinstance(a, str))
+            if not alias_text:
+                continue
+            # length floor: 2-letter words ("my") match aliases as pure noise
+            hits = sum(1 for w in query_words if len(w) >= 3 and re.search(r"\b" + re.escape(w) + r"\b", alias_text))
+            if hits:
+                scores[stem] += 6.0 * hits
+
         # Boost: exact phrase match in body (only for candidates), normalized by
         # document length — a phrase hit in a 2 KB curated page is far more
         # significant than the same hit in a 200 KB transcript archive, because
