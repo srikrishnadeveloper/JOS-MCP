@@ -40,12 +40,12 @@ async def run():
                "Content-Type": "application/json",
                "Accept": "application/json, text/event-stream"}
     init_msg = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
-                "params": {"protocolVersion": "2024-11-05", "capabilities": {},
+                "params": {"protocolVersion": "2025-11-25", "capabilities": {},
                            "clientInfo": {"name": "abuse-test", "version": "0"}}}
     async with httpx.AsyncClient() as c:
         # 1. body limit: oversize POST rejected 413
         big = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"pad": "x" * 5000,
-               "protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}
+               "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}
         r = await c.post("http://127.0.0.1:8939/mcp", json=big, headers=headers, timeout=10)
         check("oversize body rejected 413", r.status_code == 413, f"got {r.status_code}")
 

@@ -37,7 +37,7 @@ def main() -> None:
         "id": 1,
         "method": "initialize",
         "params": {
-            "protocolVersion": "2024-11-05",
+            "protocolVersion": "2025-11-25",
             "capabilities": {},
             "clientInfo": {"name": "test-script", "version": "1.0"},
         },

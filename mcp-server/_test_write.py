@@ -48,7 +48,7 @@ def main() -> None:
         json={
             "jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": {
-                "protocolVersion": "2025-03-26",
+                "protocolVersion": "2025-11-25",
                 "clientInfo": {"name": "test-write", "version": "1.0"},
                 "capabilities": {},
             },
