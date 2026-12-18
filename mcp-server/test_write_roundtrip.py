@@ -37,6 +37,25 @@ env["WIKI_BRAIN_DIR"] = wiki_copy
 env["GITHUB_TOKEN"] = TOKEN
 env["GITHUB_REPO"] = REPO
 
+# Startup debris sweep: a crashed or concurrently-raced earlier run can strand
+# local probe copies on disk (cross-process deletions can't clean another
+# process's local writes). They poison this run — create_folder then fails
+# "already exists" (observed live, 2026-12-19). Anything named mprobe-roundtrip-*
+# is disposable by definition; sweep before the server boots so it indexes clean.
+import glob as _glob
+for _stale in _glob.glob("wiki/probe-rt/mprobe-roundtrip-*") + _glob.glob("wiki/probe-rt/*/mprobe-roundtrip-*"):
+    try:
+        os.remove(_stale)
+    except OSError:
+        pass
+import shutil as _shutil
+for _d in ("wiki/probe-rt/fld", "wiki/probe-rt/fld2", "wiki/probe-rt/sub"):
+    if os.path.isdir(_d) and not os.listdir(_d):
+        try:
+            os.rmdir(_d)
+        except OSError:
+            pass
+
 proc = subprocess.Popen(
     [sys.executable, "server.py"],
     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
