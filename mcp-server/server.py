@@ -483,10 +483,19 @@ class WikiEngine:
             if stem and stem in self.pages:
                 return self.pages[stem]
 
-        # 5. Legacy folder/name fallback (e.g. "personal/diary-2026-04-17")
+        # 5. Slash inputs are explicit paths — confine to the stated folder.
+        # The old fallback recursed on the bare stem, so "work/diary" silently
+        # returned personal/diary when only that existed: cross-folder content
+        # served under a false provenance. Only noise prefixes (wiki/) strip.
         if "/" in name_lower:
-            _, _, last = name_lower.rpartition("/")
-            return self.get_page(last)
+            stripped = name_lower
+            for noise in ("wiki/",):
+                if stripped.startswith(noise):
+                    stripped = stripped[len(noise):]
+                    break
+            if stripped != name_lower and stripped in self.pages:
+                return self.pages[stripped]
+            return None
 
         # 6. Substring match on stems (e.g. "diary" matches "diary-2026-04-17")
         matches = [key for key, page in self.pages.items() if name_lower in page.stem]

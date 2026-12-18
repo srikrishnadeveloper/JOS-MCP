@@ -893,6 +893,22 @@ Body text
     test("phantom fence-heading not targeted", "## fake" in phantom)
 
 
+
+    print("\n37. Resolution ladder confinement")
+    import tempfile as _tf2
+    with _tf2.TemporaryDirectory() as _td2:
+        from pathlib import Path as _P2
+        root2 = _P2(_td2)
+        (root2 / "personal").mkdir()
+        (root2 / "index.md").write_text("# Index\n")
+        (root2 / "personal" / "diary.md").write_text("# Diary\npersonal\n")
+        eng_lad = WikiEngine(root2)
+        test("explicit wrong-folder path returns None", eng_lad.get_page("work/diary") is None)
+        test("exact folder path resolves", eng_lad.get_page("personal/diary") is not None)
+        test("wiki noise prefix still strips", eng_lad.get_page("wiki/personal/diary") is not None)
+        test("bare stem still resolves when unambiguous", eng_lad.get_page("diary") is not None)
+
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0
