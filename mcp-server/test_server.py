@@ -1618,6 +1618,50 @@ Body text
             test("409 genuine conflict (different content) still raises", False, "wrongly succeeded")
         except _GWE:
             test("409 genuine conflict (different content) still raises", True, "")
+
+        # Batch ref-advance recovery pins — the atomic batch write's PATCH was
+        # the one raw client call without retry, and its failure mode is the
+        # same phantom-write class: commit object exists, ref-advance may have
+        # landed, failure reported while the batch is live.
+        def _fake_batch_writer(ref_at_commit, patch_behavior):
+            w = _GW.__new__(_GW)
+            w.branch = "main"
+            w.base = "https://api.github.com/repos/x/y"
+            w.headers = {}
+            w._last_tip_sha = None
+            w._write_locks = {}
+            commit_sha = "commitabc123"
+            async def fake_api(method, url, **kw):
+                if method == "GET" and "refs/heads" in url:
+                    return _FakeResp(200, {"object": {"sha": commit_sha if ref_at_commit else "different"}})
+                if method == "GET" and "git/trees" in url:
+                    return _FakeResp(200, {"tree": [], "truncated": False})
+                if method == "PATCH":
+                    if patch_behavior == "transport":
+                        raise _GWE("transport boom")
+                    return _FakeResp(200, {})
+                if method == "POST":
+                    return _FakeResp(201, {"sha": commit_sha})
+                return _FakeResp(404, text="nf")
+            w._api = fake_api
+            async def fake_tip(client):
+                return "tipsha", "treesha"
+            w._fetch_tip = fake_tip
+            async def fake_client():
+                return None
+            w._http_client = fake_client
+            return w
+
+        _ops = [{"path": "wiki/probe-rt/bt.md", "action": "create", "content": "batch test content"}]
+        _r = asyncio.run(_fake_batch_writer(True, "transport").write_pages_atomic([dict(o) for o in _ops]))
+        test("batch ref-advance transport failure with ref at commit recovers", _r.get("recovered") is True, repr(_r)[:80])
+        try:
+            asyncio.run(_fake_batch_writer(False, "transport").write_pages_atomic([dict(o) for o in _ops]))
+            test("batch ref-advance failure with ref elsewhere still raises", False, "wrongly succeeded")
+        except _GWE:
+            test("batch ref-advance failure with ref elsewhere still raises", True, "")
+        _r = asyncio.run(_fake_batch_writer(True, "ok").write_pages_atomic([dict(o) for o in _ops]))
+        test("batch normal path unaffected", _r.get("operations") == 1 and "recovered" not in _r, repr(_r)[:80])
     finally:
         _wmod.asyncio.sleep = _orig_sleep
 
