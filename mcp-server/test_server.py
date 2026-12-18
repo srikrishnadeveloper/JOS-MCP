@@ -1240,6 +1240,44 @@ Body text
     _mb = _tool_body("move_page")
     test("move_page delegates to rename_page", "rename_page" in _mb, "delegation broken")
 
+    # 52. Nested-folder rename must NOT flatten: a page at old/deep/x.md
+    #     reindexed as new/deep — wholesale folder assignment once flattened
+    #     nesting in-memory until restart (fixed 2026-12-18). Behavioral pin.
+    import tempfile as _tf, shutil as _sh
+    _tw = _tf.mkdtemp()
+    try:
+        os.makedirs(os.path.join(_tw, "alpha", "deep"))
+        with open(os.path.join(_tw, "alpha", "top.md"), "w") as _f:
+            _f.write("---\ntitle: Top\n---\ntop body")
+        with open(os.path.join(_tw, "alpha", "deep", "nest.md"), "w") as _f:
+            _f.write("---\ntitle: Nest\n---\nnested body")
+        _nested_engine = WikiEngine(Path(_tw))
+
+        class FolderRenameWriter:
+            async def rename_wiki_folder_atomic(self, old, new, reason=""):
+                return [f"wiki/{new}/top.md", f"wiki/{new}/deep/nest.md"]
+
+        _oe = srv._engine
+        _ogw = srv.get_writer
+        _orlf = srv._rename_local_folder
+        srv._engine = _nested_engine
+        srv.get_writer = lambda: FolderRenameWriter()
+        srv._rename_local_folder = lambda a, b: None
+        try:
+            _rr = asyncio.run(srv.rename_folder("alpha", "beta"))
+        finally:
+            srv._engine = _oe
+            srv.get_writer = _ogw
+            srv._rename_local_folder = _orlf
+        test("rename_folder succeeds with mocked writer", "beta" in str(_rr), str(_rr)[:90])
+        _folders = sorted(p.folder for p in _nested_engine.pages.values())
+        test("nested page reindexed under new/deep — not flattened",
+             "beta/deep" in _folders, f"folders after rename: {_folders}")
+        test("top-level page reindexed under new root",
+             "beta" in _folders, f"folders after rename: {_folders}")
+    finally:
+        _sh.rmtree(_tw, ignore_errors=True)
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0

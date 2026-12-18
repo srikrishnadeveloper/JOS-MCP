@@ -2668,16 +2668,37 @@ async def rename_folder(old_folder: str, new_folder: str, reason: str = "") -> s
 
     for page in pages:
         _deindex_page_in_engine(engine, page)
-        new_path = WIKI_DIR / new_folder / f"{page.stem}.md"
-        page.path = new_path
-        page.folder = new_folder
+        # Prefix replacement, NOT wholesale assignment: a nested page at
+        # old/sub/page.md must reindex as new/sub, not flatten to new/ —
+        # otherwise in-memory state diverges from the atomically-moved
+        # reality on GitHub until the next restart.
+        suffix = page.folder[len(old_folder):]
+        page.folder = new_folder + suffix
+        page.path = WIKI_DIR / page.folder / f"{page.stem}.md"
         _index_page_in_engine(engine, page)
 
     _rename_local_folder(old_folder, new_folder)
 
+    # Notion mirror propagation per page — same staleness class as single-page
+    # renames: old paths orphaned, new paths absent without this.
+    notion_count = 0
+    if delete_file_if_configured is not None or push_file_if_configured is not None:
+        for page in pages:
+            suffix = page.folder[len(new_folder):]
+            old_rel = f"wiki/{old_folder}{suffix}/{page.stem}.md"
+            new_rel = f"wiki/{page.folder}/{page.stem}.md"
+            try:
+                if delete_file_if_configured is not None:
+                    await delete_file_if_configured(old_rel)
+                await _maybe_notion_push(new_rel)
+                notion_count += 1
+            except Exception as e:  # pragma: no cover - network/runtime guard
+                log.warning("[notion] folder-rename propagation failed for %s: %s", new_rel, e)
+
+    notion_part = f", {notion_count} Notion mirror entrie(s) updated" if notion_count else ""
     return (
         f"Renamed folder `{old_folder}/` → `{new_folder}/` "
-        f"({len(moved)} file(s) moved on GitHub, {len(pages)} page(s) re-indexed)"
+        f"({len(moved)} file(s) moved on GitHub, {len(pages)} page(s) re-indexed{notion_part})"
     )
 
 
