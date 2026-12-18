@@ -97,6 +97,7 @@ async def run():
                 ("rename_folder", {"old_folder": "a", "new_folder": "b"}),
                 ("delete_folder", {"folder": "a", "confirm": True}),
                 ("replace_section", {"name": "profile", "heading": "x", "content": "y"}),
+                ("write_pages", {"ops": [{"path": "topics/x", "action": "create", "content": "y"}]}),
                 ("notion_sync_push", {}),
                 ("notion_sync_pull", {}),
             ]:

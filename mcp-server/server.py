@@ -2826,6 +2826,71 @@ async def replace_section(name: str, heading: str, content: str) -> str:
     return f"Replaced section '{heading}' in {rel_path}\n{commit_url}{notion_note}{link_warning}"
 
 
+@mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
+async def write_pages(ops: list[dict], reason: str = "") -> str:
+    """Create, update, or delete multiple pages in ONE atomic commit.
+
+    Use for ingests and reorganizations that touch several pages — all-or-
+    nothing, no half-applied states, one commit instead of many. Preconditions
+    are validated before anything mutates: a failed batch leaves zero residue.
+
+    Args:
+        ops:    list of operations, each {"path": "folder/name" or "folder/name.md",
+                "action": "create"|"update"|"delete", "content": "markdown"} —
+                content required for create/update, ignored for delete. Max 20.
+        reason: short reason included in the commit message.
+    """
+    if get_writer is None:
+        return "Error: write tools not available."
+    if not ops or not isinstance(ops, list):
+        return "Error: ops must be a non-empty list of operations."
+    if len(ops) > 20:
+        return f"Error: at most 20 operations per call (got {len(ops)})."
+    try:
+        writer = get_writer()
+    except GitHubWriteError as e:
+        return f"Error: {e}"
+
+    # normalize + validate through the same guards as single-page writes
+    normalized = []
+    for op in ops:
+        action = op.get("action", "")
+        raw_path = str(op.get("path", "")).strip().removesuffix(".md").strip("/")
+        if not raw_path:
+            return "Error: every op needs a path like 'folder/name'."
+        if "/" in raw_path:
+            folder, _, stem = raw_path.rpartition("/")
+        else:
+            folder, stem = "root", raw_path
+        folder = _normalize_folder(folder)
+        stem = _normalize_page_name(stem)
+        if msg := _validate_page_name(stem):
+            return f"Error in op {raw_path}: {msg}"
+        if msg := _validate_folder_path(folder):
+            return f"Error in op {raw_path}: {msg}"
+        rel = f"wiki/{folder}/{stem}.md" if folder != "root" else f"wiki/{stem}.md"
+        entry = {"path": rel, "action": action}
+        if action in ("create", "update"):
+            content = str(op.get("content", ""))
+            if not content.strip():
+                return f"Error: {action} requires non-empty content ({rel})."
+            entry["content"] = content
+        normalized.append(entry)
+
+    try:
+        result = await writer.write_pages_atomic(normalized, message=f"chatgpt: batch write — {reason[:150]}" if reason else "chatgpt: batch wiki write")
+    except GitHubWriteError as e:
+        return f"Error: {e}"
+
+    # refresh the in-memory index for affected paths
+    engine = _get_engine()
+    engine._prune_deleted_pages()
+    engine._refresh_external_changes()
+
+    commit_url = result.get("commit", {}).get("html_url", "")
+    return f"Batch write applied: {result.get('operations', len(ops))} operation(s) in one atomic commit.\n{commit_url}"
+
+
 @mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=True))
 async def delete_page(name: str, reason: str, force: bool = False) -> str:
     """Delete a wiki page. A reason is required for the audit log.
