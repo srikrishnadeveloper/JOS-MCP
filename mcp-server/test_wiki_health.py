@@ -94,6 +94,21 @@ def main() -> bool:
         test("google key scan does not leak value", "AIza" + "A" * 35 not in text, text)
         test("github token scan does not leak value", "ghp_" + "a" * 30 not in text, text)
 
+    # overlap_acknowledged: pair-specific suppression, never blanket
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        words = " ".join(f"sharedword{i}" for i in range(80))
+        write(root, "ack-a.md", "---\ntitle: A\noverlap_acknowledged: [ack-b]\n---\n" + words + " " + words)
+        write(root, "ack-b.md", "---\ntitle: B\n---\n" + words + " extra filler words here")
+        write(root, "ack-c.md", "---\ntitle: C\n---\n" + words)
+        write(root, "ack-d.md", "---\ntitle: D\n---\n" + words)
+        pages, issues, stats = wiki_health.scan_wiki(root)
+        dup_warnings = [i for i in issues if "near-duplicate" in i.message]
+        pair_ab = any("ack-a" in i.path and "ack-b" in i.message for i in dup_warnings)
+        pair_cd = any("ack-c" in i.path and "ack-d" in i.message for i in dup_warnings)
+        test("acknowledged overlap suppressed", not pair_ab, messages(dup_warnings))
+        test("unacknowledged overlap still warns", pair_cd, messages(dup_warnings))
+
     print(f"\n{'=' * 60}")
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed")
     print("=" * 60)

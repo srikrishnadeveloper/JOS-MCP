@@ -46,6 +46,7 @@ class PageInfo:
     aliases: list[str]
     links: list[str]
     body: str
+    meta: dict[str, Any] | None = None
 
 
 def _split_frontmatter(text: str) -> tuple[dict[str, Any], str, str | None, bool]:
@@ -125,6 +126,7 @@ def scan_wiki(root: Path) -> tuple[list[PageInfo], list[Issue], dict[str, int]]:
                 aliases=aliases,
                 links=links,
                 body=body,
+                meta=meta,
             )
         )
 
@@ -213,6 +215,25 @@ def scan_wiki(root: Path) -> tuple[list[PageInfo], list[Issue], dict[str, int]]:
                 continue
             sim = len(a & b) / union
             if sim >= 0.6:
+                # Acknowledgment mechanism: some overlaps are intentional —
+                # a chronological archive dump legitimately contains the same
+                # prompts as its topical reorganization. Either page may declare
+                # `overlap_acknowledged: [other-page]` in frontmatter to document
+                # the intent; documented overlap is not a warning.
+                by_path = {p.path: p for p in pages}
+                pi, pj = by_path.get(paths[i]), by_path.get(paths[j])
+                def _acks(page, other_path, other_stem):
+                    if not page or not page.meta:
+                        return False
+                    acks = page.meta.get("overlap_acknowledged") or []
+                    if isinstance(acks, str):
+                        acks = [acks]
+                    ack_norm = {str(a).lower().removesuffix(".md") for a in acks}
+                    return other_path.lower().removesuffix(".md") in ack_norm or other_stem.lower() in ack_norm
+                stem_i = paths[i].split("/")[-1].removesuffix(".md")
+                stem_j = paths[j].split("/")[-1].removesuffix(".md")
+                if _acks(pi, paths[j], stem_j) or _acks(pj, paths[i], stem_i):
+                    continue
                 near_dupes += 1
                 issues.append(Issue(
                     "warning", paths[i],
