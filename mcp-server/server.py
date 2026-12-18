@@ -2842,6 +2842,53 @@ async def append_to_page(name: str, content: str, heading: str = "") -> str:
 
 
 @mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=True))
+async def remove_lines(name: str, block: str) -> str:
+    """Remove an exact block of lines from a page — the granular inverse of append_to_page.
+
+    Use to delete a stale bullet, an outdated note, or a superseded section
+    fragment WITHOUT reading and rewriting the whole page. The block must
+    match verbatim (line-exact). Fails closed with no changes when absent,
+    and refuses ambiguity when the block appears multiple times — include
+    surrounding lines to disambiguate.
+
+    Args:
+        name:  page stem or alias.
+        block: the exact lines to remove, verbatim.
+    """
+    if get_writer is None:
+        return "Error: write tools not available."
+    try:
+        writer = get_writer()
+    except GitHubWriteError as e:
+        return f"Error: {e}"
+    if not block or not block.strip():
+        return "Error: empty block — nothing to remove."
+    engine = _get_engine()
+    page = engine.get_page(name)
+    if not page:
+        return f"Page not found: {name}"
+    if msg := _write_guard_page(page):
+        return f"Error: {msg}"
+    rel_path = _rel_path_for(page)
+    try:
+        result = await writer.remove_from_wiki_page(rel_path, block)
+    except GitHubWriteError as e:
+        return f"Error: {e}"
+    try:
+        refreshed = await writer.get_file(rel_path)
+    except Exception as exc:
+        log.warning("[sync] failed to re-read line-removed page %s: %s", rel_path, exc)
+        refreshed = None
+    if refreshed:
+        full_content, _ = refreshed
+        _refresh_page_in_engine(engine, page, full_content)
+        _write_local_copy(page.folder, page.stem, full_content)
+    commit_url = result.get("commit", {}).get("html_url", "")
+    notion_note = await _maybe_notion_push(rel_path)
+    return f"Removed {len(block.strip().splitlines())} line(s) from {rel_path}\n{commit_url}{notion_note}"
+
+
+@mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=True))
 async def replace_section(name: str, heading: str, content: str) -> str:
     """Replace the body of ONE section in a page — targeted editing without full-page rewrite.
 

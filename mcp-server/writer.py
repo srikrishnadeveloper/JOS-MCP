@@ -421,6 +421,65 @@ class GitHubWriter:
         return await self.put_file(rel_path, new_content, msg, sha=sha)
 
     @_serialized
+    async def remove_from_wiki_page(self, rel_path: str, block: str) -> dict:
+        """Remove an exact line-bounded block from a page — the granular inverse of append.
+
+        Reference-server gap (memory: delete_observations; filesystem: edit_file):
+        without this, deleting one stale line meant reading and rewriting the
+        whole page — token-expensive and conflict-prone. Fails closed when the
+        block is absent (nothing changed) and refuses ambiguity when multiple
+        line-bounded occurrences exist — the caller must supply more context.
+        """
+        _check_repo_path(rel_path)
+        stripped = block.strip()
+        if not stripped:
+            raise GitHubWriteError("Empty block — nothing to remove.")
+        existing = await self.get_file(rel_path)
+        if existing is None:
+            raise GitHubWriteError(f"Page not found on GitHub: {rel_path}")
+        current, sha = existing
+
+        lines = current.split("\n")
+        block_lines = stripped.split("\n")
+        n = len(block_lines)
+        hits = []
+        for i in range(0, len(lines) - n + 1):
+            if lines[i:i + n] == block_lines:
+                hits.append(i)
+        if not hits:
+            raise GitHubWriteError(
+                "Block not found verbatim in the page (line-exact matching) — nothing removed. "
+                "Re-read the page for the current wording."
+            )
+        if len(hits) > 1:
+            raise GitHubWriteError(
+                f"Block appears {len(hits)} times verbatim — refusing to guess. "
+                "Include surrounding lines to disambiguate."
+            )
+
+        start = hits[0]
+        new_lines = lines[:start] + lines[start + n:]
+        # collapse the seam if removal leaves 3+ consecutive blank lines
+        new_body = "\n".join(new_lines)
+        while "\n\n\n" in new_body:
+            new_body = new_body.replace("\n\n\n", "\n\n")
+        new_content = new_body
+
+        # refresh metrics like update does — new_content is still a full
+        # document (frontmatter + body minus the removed lines)
+        if new_content.startswith("---"):
+            body = _body_without_frontmatter(new_content)
+            updated_fm = _update_meta_on_write(new_content, body)
+            fm_match = _FRONTMATTER_RE.match(updated_fm)
+            if fm_match:
+                new_content = updated_fm[:fm_match.end()] + body.lstrip()
+            else:
+                new_content = updated_fm + body.lstrip()
+        validate_wiki_markup(new_content)
+        _enforce_page_size(new_content)
+        return await self.put_file(rel_path, new_content, f"chatgpt: remove lines from {rel_path}", sha=sha)
+
+    @_serialized
     async def delete_wiki_page(self, rel_path: str, reason: str) -> dict:
         _check_repo_path(rel_path)
         existing = await self.get_file(rel_path)
