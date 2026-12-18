@@ -493,7 +493,7 @@ Suite: 201/201 main, 62/62 notion, 15/15 health.
 |--------|
 | Required for Render/Docker. Ensure `MCP_API_KEY` is always set in production. |
 
-### INFO-003 — `memory.search` ILIKE wildcards
+### INFO-003 — `memory.search` ILIKE wildcards [OBSOLETE in this fork 2026-12-18 — no memory layer exists publicly; the private fork fixed this with proper ESCAPE clauses]
 
 | Detail |
 |--------|
@@ -547,7 +547,7 @@ Suite: 201/201 main, 62/62 notion, 15/15 health.
 |--------|
 | `_test_write.py` uses `2025-03-26`. Mismatch may hide connector compatibility issues — align when testing ChatGPT. |
 
-### INFO-012 — README does not link to this tracker
+### INFO-012 — README does not link to this tracker [VERIFIED FIXED 2026-12-18 — README links the tracker 3 times including the Docs section]
 
 | Detail |
 |--------|

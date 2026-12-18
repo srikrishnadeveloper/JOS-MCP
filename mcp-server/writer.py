@@ -373,13 +373,7 @@ class GitHubWriter:
                     region = section_text
                 else:
                     region = current[-(len(stripped_block) + 200):]
-                # Line-bounded containment, not raw substring: "- Finish report"
-                # is a substring of "- Finish report draft" — naive matching
-                # silently swallowed legitimate appends whose content prefixed
-                # longer existing lines.
-                haystack = "\n" + region.strip("\n") + "\n"
-                needle = "\n" + stripped_block + "\n"
-                if needle in haystack:
+                if _block_present(region, stripped_block):
                     log.info("append dedup: identical block already present in %s — no-op", rel_path)
                     return {"deduplicated": True, "commit": {}, "content": {"path": rel_path}}
             new_content = _append_under_heading(current, content, heading)
@@ -1186,6 +1180,15 @@ def _iter_headings_fence_aware(lines: list[str]):
             level = len(stripped) - len(stripped.lstrip("#"))
             text = stripped.lstrip("#").strip()
             yield i, level, text
+
+
+def _block_present(region: str, block: str) -> bool:
+    """Line-bounded containment, not raw substring: "- Finish report" is a
+    substring of "- Finish report draft" — naive matching silently swallowed
+    legitimate appends whose content prefixed longer existing lines."""
+    haystack = "\n" + region.strip("\n") + "\n"
+    needle = "\n" + block + "\n"
+    return needle in haystack
 
 
 def _extract_section_body(current: str, heading: str) -> str | None:

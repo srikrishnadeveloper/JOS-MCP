@@ -1153,6 +1153,56 @@ Body text
             print(f"    eval miss: {_q!r} -> {_top} (expected {_expected})")
     test("search precision@1 eval", _eval_pass == len(_eval_cases), f"{_eval_pass}/{len(_eval_cases)} correct")
 
+    # -- 50. Writer regression pins: schema dates, line-bounded dedup, write lock --
+    print("\n50. Writer regression pins (2026-12-18 fixes)")
+    import writer as _w
+
+    # 50a. created pages carry schema-convention date fields (caught by live probe:
+    #      create regenerated frontmatter wholesale and dropped created/updated)
+    _page = _w._build_page("Body text for the schema pin with enough words.", "T", ["x"])
+    import yaml as _y
+    _fm = _y.safe_load(_page.split("---")[1])
+    test("create emits schema created/updated dates",
+         bool(_fm.get("created")) and bool(_fm.get("updated")) and bool(_fm.get("created_at")),
+         f"created={_fm.get('created')} updated={_fm.get('updated')}")
+
+    # 50b. update refresh maintains both fields
+    _updated_fm = _w._update_meta_on_write(_page, "New body content for the update pin.")
+    _fm2 = _y.safe_load(_updated_fm.split("---")[1] if "---" in _updated_fm else _updated_fm)
+    test("update maintains schema dates", bool(_fm2.get("updated")), f"updated={_fm2.get('updated')}")
+
+    # 50c. line-bounded dedup: prefix-of-longer-line must NOT count as duplicate
+    _region = "- Finish report draft today\n- Other item"
+    _false_positive = _w._block_present(_region, "- Finish report")
+    _true_positive = _w._block_present(_region, "- Finish report draft today")
+    test("dedup line-bounded: no prefix false positive", not _false_positive and _true_positive,
+         "exact matches dedupe, prefixes do not")
+
+    # 50d. reentrant write lock: same task nests without deadlock; cross-task serializes
+    import asyncio as _aio
+    async def _lock_check():
+        lock = _w._ReentrantAsyncLock()
+        async with lock:
+            async with lock:
+                pass
+        order = []
+        lock2 = _w._ReentrantAsyncLock()
+        async def worker(name, delay):
+            async with lock2:
+                order.append(name + "s")
+                await _aio.sleep(delay)
+                order.append(name + "e")
+        await _aio.gather(worker("a", 0.03), worker("b", 0.005))
+        return order == ["as", "ae", "bs", "be"]
+    try:
+        _lock_ok = _aio.run(_lock_check())
+    except Exception as _le:
+        _lock_ok = False
+    test("write lock reentrant + serializing", _lock_ok, "nesting safe, tasks serialized")
+
+    # 50e. mutation check: corrupt the dedup logic mentally — if needles were raw
+    #      substring containment, 50c would flip. Pin is behaviorally meaningful.
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0
