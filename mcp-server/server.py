@@ -1203,15 +1203,21 @@ def recent_changes(days: int = 7, limit: int = 20) -> dict[str, Any]:
     cutoff = time.time() - days * 86400
     rows = []
     for stem, page in engine.pages.items():
-        if page.mtime >= cutoff and not sanitize.is_private(page):
-            age_s = time.time() - page.mtime
+        # Stat at query time: most construction sites (refresh-after-write)
+        # never populate the mtime field, and the file is the truth anyway.
+        try:
+            mtime = page.path.stat().st_mtime
+        except OSError:
+            continue
+        if mtime >= cutoff and not sanitize.is_private(page):
+            age_s = time.time() - mtime
             if age_s < 3600:
                 ago = f"{int(age_s / 60)}m ago"
             elif age_s < 86400:
                 ago = f"{age_s / 3600:.1f}h ago"
             else:
                 ago = f"{age_s / 86400:.1f}d ago"
-            rows.append({"page": stem, "title": page.title, "folder": page.folder, "ago": ago, "mtime": page.mtime})
+            rows.append({"page": stem, "title": page.title, "folder": page.folder, "ago": ago, "mtime": mtime})
     rows.sort(key=lambda r: -r["mtime"])
     rows = rows[:limit]
     for r in rows:
