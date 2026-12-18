@@ -1203,6 +1203,25 @@ Body text
     # 50e. mutation check: corrupt the dedup logic mentally — if needles were raw
     #      substring containment, 50c would flip. Pin is behaviorally meaningful.
 
+    # 50f. path-traversal validation: the writer is the last gate before the
+    #      GitHub API — wholesale fork-copies once clobbered this (CI red 15 runs)
+    from writer import _check_repo_path as _crp, GitHubWriteError as _gwe
+    _bad = ["/abs", "wiki/../x", "wiki//x.md", "wiki/./x", "", "a\\b", ".."]
+    _rejections = 0
+    for _bp in _bad:
+        try:
+            _crp(_bp)
+        except _gwe:
+            _rejections += 1
+    test("writer rejects traversal/unsafe repo paths", _rejections == len(_bad),
+         f"{_rejections}/{len(_bad)} rejected")
+    try:
+        _crp("wiki/topics/page.md")
+        _safe_ok = True
+    except _gwe:
+        _safe_ok = False
+    test("writer accepts safe repo path", _safe_ok, "wiki/topics/page.md passes")
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0
