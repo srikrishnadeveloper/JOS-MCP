@@ -1401,9 +1401,22 @@ def read_page(name: str, offset: int = 0, limit: int = 0) -> dict[str, Any]:
     window_lines = lines[offset:end]
     windowed = offset > 0 or end < total_lines
     window_text = "\n".join(window_lines)
-    body = sanitize.redact(_truncate(window_text, max_chars=MAX_RESPONSE_CHARS))
-    truncated_chars = len(body) < len(sanitize.redact(window_text))
+    # Char-cap truncation happens at a LINE boundary, never mid-line — that makes
+    # the resume offset exact (counting lines before the cap) instead of something
+    # the caller has to guess from the truncated text.
+    lines_emitted = len(window_lines)
+    truncated_chars = len(window_text) > MAX_RESPONSE_CHARS
+    if truncated_chars:
+        cut = window_text.rfind("\n", 0, MAX_RESPONSE_CHARS)
+        if cut <= 0:
+            cut = MAX_RESPONSE_CHARS
+        lines_emitted = window_text[:cut].count("\n") + 1
+        window_text = window_text[:cut]
+    body = sanitize.redact(window_text)
+    if truncated_chars:
+        body += "\n\n[truncated — resume with read_page offset=next_offset]"
     has_more = end < total_lines or truncated_chars
+    next_offset = (offset + lines_emitted) if has_more else None
     summary = (
         f"# {page.title}\n"
         f"**File:** `{page.folder}/{page.stem}.md` · **Size:** {page.size:,} bytes · "
@@ -1422,8 +1435,9 @@ def read_page(name: str, offset: int = 0, limit: int = 0) -> dict[str, Any]:
         "summary": summary,
         "total_lines": total_lines,
         "offset": offset,
-        "lines_returned": len(window_lines),
+        "lines_returned": lines_emitted,
         "has_more": has_more,
+        "next_offset": next_offset,
     }
 
 
