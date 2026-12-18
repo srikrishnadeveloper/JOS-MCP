@@ -2603,11 +2603,26 @@ async def delete_folder(folder: str, reason: str) -> str:
 
     _delete_local_folder(folder)
 
+    # Propagate every page deletion to the Notion mirror — without this a folder
+    # delete left N orphaned Notion pages permanently out of sync with the wiki.
+    notion_msgs = []
+    if delete_file_if_configured is not None:
+        for page in pages:
+            rel = _rel_path_for(page)
+            try:
+                msg = await delete_file_if_configured(rel)
+                if msg:
+                    notion_msgs.append(msg)
+            except Exception as e:  # pragma: no cover - network/runtime guard
+                log.warning("[notion] folder-delete archive failed for %s: %s", rel, e)
+
     lines = [
         f"Deleted folder `{folder}/` — {reason.strip()}",
         f"- {len(deleted_paths)} file(s) removed from GitHub",
         f"- {page_count} page(s) removed from in-memory index",
     ]
+    if notion_msgs:
+        lines.append(f"- Notion: {len(notion_msgs)} page(s) archived")
     return "\n".join(lines)
 
 
@@ -3318,7 +3333,23 @@ async def rename_page(
     _write_local_copy(dst_folder, dst_name, content)
     _delete_local_copy(page.folder, page.stem)
 
-    return f"Renamed {old_rel} → {new_rel}"
+    # Notion mirror propagation: without this every rename left the mirror
+    # permanently stale — old path orphaned, new path absent. Archive the old
+    # path first, then push the new one (order matters if both fail halfway:
+    # a missing mirror entry is recoverable, a wrong-path one is confusing).
+    notion_note = ""
+    if delete_file_if_configured is not None or push_file_if_configured is not None:
+        try:
+            if delete_file_if_configured is not None:
+                msg = await delete_file_if_configured(old_rel)
+                if msg:
+                    notion_note += f"\nNotion: {msg}"
+            notion_note += await _maybe_notion_push(new_rel)
+        except Exception as e:  # pragma: no cover - network/runtime guard
+            log.warning("[notion] rename propagation failed for %s: %s", new_rel, e)
+            notion_note += f"\nNotion: sync skipped ({e})"
+
+    return f"Renamed {old_rel} → {new_rel}{notion_note}"
 
 
 @mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=True))
