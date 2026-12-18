@@ -31,7 +31,7 @@ ChatGPT connects to MCP servers over **HTTP** (not stdio). Deploy Wiki Brain to 
 | `MCP_TRANSPORT` | Yes | `streamable-http` (set in Dockerfile) |
 | `GITHUB_TOKEN` | For writes | fine-grained PAT |
 | `GITHUB_REPO` | For writes | `you/wiki-brain` |
-| `GITHUB_BRANCH` | For writes | `main` |
+| `GITHUB_BRANCH` | No | auto-detected — override only for non-default branches |
 
 After deploy, note your URL: `https://wiki-brain-mcp-xxxx.onrender.com`
 
