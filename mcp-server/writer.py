@@ -441,6 +441,120 @@ class GitHubWriter:
     # any step leaves the repo exactly as it was.
     # ------------------------------------------------------------------
 
+    async def write_pages_atomic(
+        self,
+        ops: list[dict],
+        message: str = "chatgpt: batch wiki write",
+        _attempt: int = 1,
+    ) -> dict:
+        """Create, update, or delete multiple wiki pages in ONE atomic commit.
+
+        Each op: {"path": "wiki/folder/name.md", "action": "create"|"update"|"delete",
+        "content": "..."} (content not needed for delete). Multi-page operations
+        (ingests, reorganizations) otherwise cost N commits and N opportunities
+        for a half-applied state — this lands all-or-nothing, like the folder
+        atomic operations. Validates every precondition BEFORE mutating.
+        """
+        if not ops:
+            raise GitHubWriteError("write_pages_atomic: no operations given")
+        if len(ops) > 50:
+            raise GitHubWriteError("write_pages_atomic: at most 50 operations per commit")
+        for op in ops:
+            if op.get("action") not in ("create", "update", "delete"):
+                raise GitHubWriteError(f"invalid action: {op.get('action')!r}")
+            p = (op.get("path") or "").strip()
+            if not p.startswith("wiki/") or ".." in p.split("/"):
+                raise GitHubWriteError(f"invalid path (must be wiki/...): {p!r}")
+            if op["action"] in ("create", "update") and not (op.get("content") or "").strip():
+                raise GitHubWriteError(f"{op['action']} requires non-empty content: {p}")
+
+        client = await self._http_client()
+
+        # 1. branch tip + full tree
+        r = await client.get(f"{self.base}/commits/{self.branch}", headers=self.headers, timeout=20)
+        if r.status_code >= 400:
+            raise _github_api_error("GET", f"commits/{self.branch}", r)
+        tip = r.json()
+        tip_sha = tip["sha"]
+        tree_sha = tip["commit"]["tree"]["sha"]
+        r = await client.get(
+            f"{self.base}/git/trees/{tree_sha}",
+            params={"recursive": "1"},
+            headers=self.headers,
+            timeout=30,
+        )
+        if r.status_code >= 400:
+            raise _github_api_error("GET", f"git/trees/{tree_sha}", r)
+        tree_data = r.json()
+        if tree_data.get("truncated"):
+            raise GitHubWriteError("Repository tree too large for atomic batch write")
+        existing_paths = {e.get("path") for e in tree_data.get("tree", []) if e.get("type") == "blob"}
+
+        # 2. validate preconditions against the CURRENT tree — before any mutation
+        for op in ops:
+            p = op["path"]
+            if op["action"] == "create" and p in existing_paths:
+                raise GitHubWriteError(f"create target already exists: {p}")
+            if op["action"] in ("update", "delete") and p not in existing_paths:
+                raise GitHubWriteError(f"{op['action']} target does not exist: {p}")
+
+        # 3. upload blobs for content-carrying ops
+        tree_entries: list[dict] = []
+        for op in ops:
+            p = op["path"]
+            if op["action"] == "delete":
+                tree_entries.append({"path": p, "mode": "100644", "type": "blob", "sha": None})
+                continue
+            validate_wiki_markup(op["content"])
+            _enforce_page_size(op["content"])
+            r = await client.post(
+                f"{self.base}/git/blobs",
+                json={"content": op["content"], "encoding": "utf-8"},
+                headers=self.headers,
+                timeout=20,
+            )
+            if r.status_code >= 400:
+                raise _github_api_error("POST", "git/blobs", r)
+            tree_entries.append({
+                "path": p,
+                "mode": "100644",
+                "type": "blob",
+                "sha": r.json()["sha"],
+            })
+
+        # 4. new tree + commit + ref advance
+        r = await client.post(
+            f"{self.base}/git/trees",
+            json={"base_tree": tree_sha, "tree": tree_entries},
+            headers=self.headers,
+            timeout=30,
+        )
+        if r.status_code >= 400:
+            raise _github_api_error("POST", "git/trees", r)
+        new_tree_sha = r.json()["sha"]
+        r = await client.post(
+            f"{self.base}/git/commits",
+            json={"message": message[:250], "tree": new_tree_sha, "parents": [tip_sha]},
+            headers=self.headers,
+            timeout=20,
+        )
+        if r.status_code >= 400:
+            raise _github_api_error("POST", "git/commits", r)
+        commit_sha = r.json()["sha"]
+        r = await client.patch(
+            f"{self.base}/git/refs/heads/{self.branch}",
+            json={"sha": commit_sha, "force": False},
+            headers=self.headers,
+            timeout=20,
+        )
+        if r.status_code == 422 and "fast forward" in r.text.lower() and _attempt < 3:
+            # A concurrent commit landed mid-flight. Nothing was mutated — the
+            # whole sequence is safe to retry because validation re-reads fresh state.
+            return await self.write_pages_atomic(ops, message=message, _attempt=_attempt + 1)
+        if r.status_code >= 400:
+            raise _github_api_error("PATCH", f"git/refs/heads/{self.branch}", r)
+        return {"commit": {"sha": commit_sha, "html_url": self.base.replace("api.github.com/repos", "github.com") + f"/commit/{commit_sha}"}, "operations": len(ops)}
+
     async def rename_wiki_folder_atomic(
         self,
         old_folder: str,
