@@ -602,7 +602,15 @@ class WikiEngine:
         text_lower = text.lower()
         pos = text_lower.find(query)
         if pos == -1:
-            for word in query.split():
+            # Center on the RAREST query word present in the text — the first
+            # word is often a common term ("the", "my") whose position carries
+            # no information about why the page matched. Rarity approximates
+            # the IDF signal used in ranking.
+            words = [w for w in query.split() if len(w) >= 2]
+            def rarity(w: str) -> int:
+                return len(self.word_index.get(w, ()))
+            present = [w for w in words if w in text_lower]
+            for word in sorted(present, key=rarity):
                 pos = text_lower.find(word)
                 if pos != -1:
                     break
