@@ -226,9 +226,23 @@ def _start_rehydrate_thread() -> None:
                 new_dir = _hydrate_wiki_from_github()
                 if new_dir is not None:
                     global WIKI_DIR, _engine
+                    new_engine = WikiEngine(new_dir)
+                    # Sanity floor: a refresh that loses more than half the vault
+                    # is upstream corruption or misconfiguration (wrong repo,
+                    # truncated archive), never a legitimate edit pattern — an
+                    # intentional mass delete lands at the next boot anyway.
+                    # Refuse the swap: stale-but-complete beats fresh-but-empty.
+                    current_count = len(_engine.pages) if _engine is not None else 0
+                    if current_count >= 20 and len(new_engine.pages) < current_count * 0.5:
+                        logging.getLogger("wiki-brain.hydrate").warning(
+                            "[hydrate] refresh REJECTED — new vault has %d pages vs current %d "
+                            "(>50%% loss). Serving existing index. If intentional, restart the service.",
+                            len(new_engine.pages), current_count,
+                        )
+                        continue
                     carried = _carry_forward_mtimes(WIKI_DIR, new_dir)
                     WIKI_DIR = new_dir
-                    _engine = WikiEngine(new_dir)
+                    _engine = new_engine
                     logging.getLogger("wiki-brain.hydrate").info(
                         "[hydrate] refreshed vault index from GitHub (%d mtimes carried)", carried
                     )
