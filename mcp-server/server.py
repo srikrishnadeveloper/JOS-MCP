@@ -1035,8 +1035,9 @@ mcp_server = FastMCP(
         "empty directory (optional index page), create_page for new documents, "
         "update_page to replace content, append_to_page to add sections, "
         "delete_page / delete_folder to remove, rename_page / rename_folder to "
-        "reorganize, replace_section to rewrite one headed section in place. "
-        "Prefer append_to_page or replace_section over update_page for small "
+        "reorganize, replace_section to rewrite one headed section in place, "
+        "remove_lines to delete an exact block. "
+        "Prefer append_to_page, replace_section, or remove_lines over update_page for small "
         "edits — full replacement risks losing content you haven't read. "
         "Writes commit to GitHub; changes are visible via search/read."
     ),
@@ -2079,8 +2080,9 @@ def prompt_wiki_maintenance() -> str:
 1. Run `wiki_health_check` and triage every reported issue.
 2. **Broken wikilinks** — search for the intended target with `search`; fix the link or create the missing stub page.
 3. **Malformed frontmatter** — correct yaml to the schema (title, tags, created, updated, sources).
-4. **Duplicate pages** — merge content into the canonical page, redirect or delete the copy with `delete_page` (destructive — confirm which is canonical first).
-5. Verify with `wiki_health_check` again — every fix must reduce the issue count, never introduce new ones."""
+4. **Duplicate pages** — merge content into the canonical page, redirect or delete the copy with `delete_page` (destructive — confirm which is canonical first). Intentional overlap (archive dumps vs topical reorganizations) is documented with `overlap_acknowledged` frontmatter instead.
+5. **Stale content removal** — use `remove_lines` for exact blocks and `replace_section` for whole sections; reserve `update_page` for full rewrites.
+6. Verify with `wiki_health_check` again — every fix must reduce the issue count, never introduce new ones."""
 
 
 @mcp_server.prompt(

@@ -1125,7 +1125,7 @@ Body text
     _missing_refs = []
     for _pm in _re2.finditer(r"def prompt_\w+\([^)]*\) -> str:.*?return f?\"\"\"(.*?)\"\"\"", _src, _re2.S):
         for _ref in _re2.findall(r"`([a-z][a-z0-9_]+)`", _pm.group(1)):
-            _toolish = _re2.match(r"^(search|read|create|update|delete|append|rename|move|list|get|wiki_health|notion|recent|pages|replace|fetch|sync|reload)_", _ref) or _ref in ("search", "fetch")
+            _toolish = _re2.match(r"^(search|read|create|update|delete|append|rename|move|list|get|wiki_health|notion|recent|pages|replace|remove|fetch|sync|reload)_", _ref) or _ref in ("search", "fetch")
             if _toolish and _ref not in _registered:
                 _missing_refs.append(_ref)
     test("prompts reference only real tools", not _missing_refs,
