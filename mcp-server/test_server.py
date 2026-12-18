@@ -813,6 +813,38 @@ Body text
     test("non-mcp paths unaffected", _client.post("/other", content=b"abc").json()["len"] == 3)
 
 
+    print("\n33. Privacy boundary across every read path")
+    import tempfile as _tf
+    with _tf.TemporaryDirectory() as _td:
+        from pathlib import Path as _P
+        root = _P(_td)
+        (root / "index.md").write_text("# Index\nSee [[secret-diary]] and [[public-note]].\n")
+        (root / "public-note.md").write_text("---\ntitle: Public Note\n---\nPublic content mentioning [[secret-diary]].\n")
+        (root / "secret-diary.md").write_text("---\ntitle: Secret Diary\nprivate: true\n---\nMy secret is xyzzy-marker-999.\n")
+        eng_priv = WikiEngine(root)
+        import server as srv_priv
+        old_eng = srv_priv._engine
+        srv_priv._engine = eng_priv
+        SECRET = "xyzzy-marker-999"
+        try:
+            r1 = srv_priv.read_page("secret-diary")
+            test("private page body never returned", SECRET not in str(r1) and r1.get("private") is True)
+            r2 = srv_priv.read_pages(["secret-diary", "public-note"])
+            test("batch read redacts private", SECRET not in " ".join(p["body"] for p in r2["pages"]))
+            r3 = srv_priv.search("secret diary")
+            test("private page absent from search", all("secret" not in x.get("id", "") for x in r3["results"]))
+            r4 = srv_priv.search("xyzzy")
+            test("content probes find nothing", len(r4["results"]) == 0)
+            r5 = srv_priv.resource_page("secret-diary")
+            test("resource redacts private", SECRET not in r5)
+            lp = srv_priv.list_pages()
+            test("private page absent from listing", "secret" not in lp.lower())
+            r6 = srv_priv.get_backlinks("secret-diary")
+            test("backlink targets dont leak content", SECRET not in str(r6))
+        finally:
+            srv_priv._engine = old_eng
+
+
 
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
