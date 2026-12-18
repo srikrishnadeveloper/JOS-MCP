@@ -150,14 +150,13 @@ python mcp-server/test_server.py
 | `read_page` | `update_page` |
 | `read_pages` (batch) | `append_to_page` |
 | `get_backlinks` | `replace_section` |
-| `remove_lines` | Delete an exact block of lines — the granular inverse of append; ambiguity-safe |
-| `get_status` | `delete_page` |
-| `list_pages` | `delete_folder` |
-| `list_folders` | `rename_page` |
-| `get_people` | `rename_folder` |
-| `get_stats` | `move_page` |
-| `list_tags` | `write_pages` (atomic batch) |
-| `pages_by_tag` | |
+| `get_status` | `remove_lines` |
+| `list_pages` | `delete_page` |
+| `list_folders` | `delete_folder` |
+| `get_people` | `rename_page` |
+| `get_stats` | `rename_folder` |
+| `list_tags` | `move_page` |
+| `pages_by_tag` | `write_pages` (atomic batch) |
 | `recent_changes` | |
 | `suggest_links` | |
 | `get_graph` | |
