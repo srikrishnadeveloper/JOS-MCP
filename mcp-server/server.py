@@ -661,11 +661,19 @@ class WikiEngine:
             if query_lower in page.title_lower:
                 scores[stem] += 8.0
 
-        # Boost: exact phrase match in body (only for candidates)
+        # Boost: exact phrase match in body (only for candidates), normalized by
+        # document length — a phrase hit in a 2 KB curated page is far more
+        # significant than the same hit in a 200 KB transcript archive, because
+        # conversational archives quote the user's own phrasing verbatim by volume.
+        # Without normalization, factual personal queries ("my phone number")
+        # ranked transcripts above the curated page that actually holds the fact.
+        # Reference pages (~2 KB) get the full boost; 200 KB archives get ~0.3x.
+        # Measured strictly-positive on the real-vault eval harness.
         for stem in list(scores.keys()):
             page = self.pages.get(stem)
             if page and query_lower in page.body_lower:
-                scores[stem] += 3.0
+                size_kb = max(len(page.body) / 1024, 0.5)
+                scores[stem] += 3.0 / math.sqrt(size_kb / 2.0)
 
         # Filter by folder
         if folder:
