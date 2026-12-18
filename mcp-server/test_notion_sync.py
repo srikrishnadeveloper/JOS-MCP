@@ -437,6 +437,41 @@ def main() -> bool:
     with tempfile.TemporaryDirectory() as tdry:
         asyncio.run(test_dry_run(Path(tdry)))
 
+    # -- deletion propagation: the destructive path, previously untested --
+    print("\n16. Deletion propagation")
+    async def test_delete():
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            client = MagicMock()
+            client.archive_page = AsyncMock()
+            state = ns.SyncState(tmp / "state.json")
+            state.set_database_id("db-1")
+            state.set_page("wiki/topics/x.md", {"notion_page_id": "page-abc"})
+            sync = ns.NotionSync(client=client, state=state)
+            sync._path_index = {"wiki/topics/x.md": "page-abc"}
+            async def noop():
+                return None
+            sync._ensure_path_index = noop
+
+            r = await sync.delete_file("topics/x.md")
+            test("delete archives the notion page", client.archive_page.call_count == 1)
+            test("delete targets the right page id", client.archive_page.call_args[0][0] == "page-abc")
+            test("delete confirms in result", "archived" in r)
+            test("delete drops state mapping", state.get_page("wiki/topics/x.md") is None or not state.get_page("wiki/topics/x.md"))
+
+            # unmapped file: skip, never archives anything
+            client.archive_page.reset_mock()
+            r2 = await sync.delete_file("wiki/topics/never-mapped.md")
+            test("unmapped delete skips archiving", client.archive_page.call_count == 0)
+            test("unmapped delete reports skip", "skip" in r2)
+
+            # wiki/ prefix normalization: bare rel and wiki/-prefixed rel are the same file
+            state.set_page("wiki/topics/y.md", {"notion_page_id": "page-y"})
+            sync._path_index = {"wiki/topics/y.md": "page-y"}
+            r3 = await sync.delete_file("topics/y.md")
+            test("prefix normalization archives correctly", client.archive_page.call_args[0][0] == "page-y")
+    asyncio.run(test_delete())
+
     print(f"\n{'=' * 60}")
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed")
     print("=" * 60)
