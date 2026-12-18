@@ -207,9 +207,13 @@ async def run():
                 check("move_page over wire", "error" not in t.lower()[:60] or "moved" in t.lower() or "renamed" in t.lower(), t[:110])
                 t = await read_until(f"probe-rt/sub/{probe_stem}", "REPLACED", attempts=4)
                 check("moved page readable at new folder", "REPLACED" in t, t[:110])
-                # move back for the remaining lifecycle
-                await call("move_page", {"name": f"probe-rt/sub/{probe_stem}", "new_folder": "probe-rt", "reason": "roundtrip move back"})
-                await asyncio.sleep(2)
+                # move back for the remaining lifecycle — verified, not fired blind:
+                # an unverified move-back once masked a stale-replica read failure
+                # downstream as six confusing "page not found" cascades.
+                t, _ = await call("move_page", {"name": f"probe-rt/sub/{probe_stem}", "new_folder": "probe-rt", "reason": "roundtrip move back"})
+                check("move-back over wire", "error" not in t.lower()[:60] or "moved" in t.lower() or "renamed" in t.lower(), t[:110])
+                t = await read_until(probe_rel, "REPLACED", attempts=4)
+                check("page back at original folder", "REPLACED" in t, t[:110])
 
                 # 5e2. UPDATE_PAGE_META — frontmatter curation over the wire.
                 # Mid-lifecycle placement is deliberate: post-delete positions
