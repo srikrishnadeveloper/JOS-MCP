@@ -1780,6 +1780,10 @@ def suggest_links(name: str, limit: int = 10) -> dict[str, Any]:
     for stem, other in engine.pages.items():
         if other is page or sanitize.is_private(other):
             continue
+        # Navigation scaffolding (index/changelog/log) is never a meaningful
+        # link target — prose mentions of "the index" don't want [[index]].
+        if other.stem.lower() in ("index", "changelog", "log"):
+            continue
         names = {other.title.lower(), other.stem.lower().replace("-", " ")}
         names |= {str(a).strip().lower() for a in other.aliases}
         for candidate in names:
