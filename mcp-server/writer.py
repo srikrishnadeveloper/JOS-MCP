@@ -287,6 +287,27 @@ class GitHubWriter:
             if existing is None:
                 raise GitHubWriteError(f"Page not found on GitHub: {rel_path}")
             current, sha = existing
+            # Retry-safety: when a client retries after the first commit landed
+            # but the response was lost, the identical block is already in the
+            # page — appending again duplicates it. Substantial blocks (>40
+            # chars) already present verbatim are treated as already-applied;
+            # small appends are exempt because short repetitive log entries
+            # are legitimate. This is the at-least-once delivery tradeoff:
+            # exact-duplicate suppression beats silent corruption.
+            stripped_block = content.strip()
+            if len(stripped_block) > 40:
+                # Region-precise dedup: a no-heading append lands at the page end,
+                # so only the tail counts; a headed append lands inside that
+                # section, so only that section's body counts. Whole-page matching
+                # would suppress legitimate cross-section reuse of similar blocks.
+                if heading:
+                    section_text = _extract_section_body(current, heading) or ""
+                    region = section_text
+                else:
+                    region = current[-(len(stripped_block) + 200):]
+                if stripped_block in region:
+                    log.info("append dedup: identical block already present in %s — no-op", rel_path)
+                    return {"deduplicated": True, "commit": {}, "content": {"path": rel_path}}
             new_content = _append_under_heading(current, content, heading)
             # Refresh updated_at + metrics in frontmatter; count only the markdown body,
             # not the YAML metadata block itself.
@@ -962,6 +983,23 @@ def _iter_headings_fence_aware(lines: list[str]):
             level = len(stripped) - len(stripped.lstrip("#"))
             text = stripped.lstrip("#").strip()
             yield i, level, text
+
+
+def _extract_section_body(current: str, heading: str) -> str | None:
+    """Return the body text of a headed section (same boundary rules as
+    _replace_section_body), or None when the heading doesn't exist."""
+    lines = current.splitlines()
+    target = heading.lower().lstrip("# ").strip()
+    headings = list(_iter_headings_fence_aware(lines))
+    for idx, (i, level, text) in enumerate(headings):
+        if text.lower() == target:
+            end = len(lines)
+            for j, lvl2, _ in headings[idx + 1:]:
+                if lvl2 <= level:
+                    end = j
+                    break
+            return "\n".join(lines[i + 1:end])
+    return None
 
 
 def _replace_section_body(current: str, heading: str, new_body: str) -> str | None:
