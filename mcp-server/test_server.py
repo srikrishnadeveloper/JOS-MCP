@@ -1116,6 +1116,21 @@ Body text
         test("exact-focused page outranks big aggregate", res and res[0]["page"] == "react-guide", str([r["page"] for r in res]))
 
 
+    # -- 48. Prompt reference integrity: prompts must cite real tools --
+    print("\n48. Prompt reference integrity")
+    import re as _re2
+    import server as _srv
+    _registered = set(_srv.mcp_server._tool_manager._tools.keys())
+    _src = open(_srv.__file__).read()
+    _missing_refs = []
+    for _pm in _re2.finditer(r"def prompt_\w+\([^)]*\) -> str:.*?return f?\"\"\"(.*?)\"\"\"", _src, _re2.S):
+        for _ref in _re2.findall(r"`([a-z][a-z0-9_]+)`", _pm.group(1)):
+            _toolish = _re2.match(r"^(search|read|create|update|delete|append|rename|move|list|get|wiki_health|notion|recent|pages|replace|fetch|sync|reload)_", _ref) or _ref in ("search", "fetch")
+            if _toolish and _ref not in _registered:
+                _missing_refs.append(_ref)
+    test("prompts reference only real tools", not _missing_refs,
+         f"missing: {sorted(set(_missing_refs))}" if _missing_refs else "all references valid")
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0
