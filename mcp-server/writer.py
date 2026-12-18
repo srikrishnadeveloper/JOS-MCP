@@ -84,9 +84,27 @@ def _body_without_frontmatter(text: str) -> str:
 
 
 def _github_api_error(method: str, path: str, response: httpx.Response) -> GitHubWriteError:
-    """Build a client-safe API error while keeping details in server logs."""
+    """Build a client-safe API error while keeping details in server logs.
+
+    Status-specific guidance matters because the caller is usually an AI agent
+    deciding what to do next: a bare '409' is inscrutable, but 'the page changed
+    since you read it — re-read and retry' is an actionable retry instruction.
+    Response bodies stay in server logs only (they can echo request content).
+    """
     log.warning("GitHub %s %s failed: %s %s", method, path, response.status_code, response.text[:500])
-    return GitHubWriteError(f"GitHub {method} failed with status {response.status_code}")
+    status = response.status_code
+    base = f"GitHub {method} failed with status {status}"
+    if status == 409:
+        return GitHubWriteError(f"{base} — write conflict: the file changed since it was read. Re-read the page and retry the write.")
+    if status == 401:
+        return GitHubWriteError(f"{base} — bad credentials: check GITHUB_TOKEN.")
+    if status == 403:
+        return GitHubWriteError(f"{base} — forbidden: token lacks Contents write permission or rate limit hit.")
+    if status == 404:
+        return GitHubWriteError(f"{base} — not found: the file or repo path does not exist (or the token can't see it).")
+    if status == 422:
+        return GitHubWriteError(f"{base} — validation failed: the request was malformed for this repo state.")
+    return GitHubWriteError(base)
 
 
 class GitHubWriter:
