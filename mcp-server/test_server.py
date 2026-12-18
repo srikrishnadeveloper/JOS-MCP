@@ -844,6 +844,22 @@ Body text
         finally:
             srv_priv._engine = old_eng
 
+    print("\n34. Catastrophic content-loss guards")
+    import server as srv_cg
+    class _CGWriter:
+        async def update_wiki_page(self, *a, **k):
+            return {"commit": {"html_url": ""}}
+        async def get_file(self, p):
+            return ("content", "sha")
+    old_gw2 = srv_cg.get_writer
+    srv_cg.get_writer = lambda: _CGWriter()
+    try:
+        r_wipe = asyncio.run(srv_cg.update_page("mongodb", "   "))
+        test("empty update rejected", "wipe" in r_wipe)
+        r_empty_create = asyncio.run(srv_cg.create_page("topics", "zz", "  "))
+        test("empty create rejected", "no body" in r_empty_create or "empty" in r_empty_create)
+    finally:
+        srv_cg.get_writer = old_gw2
 
 
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")

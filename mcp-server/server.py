@@ -2036,6 +2036,8 @@ async def create_page(
     folder = _normalize_folder(folder)
     if not name:
         return "Error: name is required."
+    if not content or not content.strip():
+        return "Error: content is empty — a page with no body carries no knowledge."
     if msg := _validate_page_name(name):
         return f"Error: {msg}"
     if msg := _validate_folder_path(folder):
@@ -2118,6 +2120,14 @@ async def update_page(name: str, content: str, reason: str = "") -> str:
         return f"Page not found: {name}"
     if msg := _write_guard_page(page):
         return f"Error: {msg}"
+    if not content or not content.strip():
+        return "Error: empty content would wipe the page — use delete_page if removal is intended."
+    shrink_note = ""
+    if page.size > 2000 and len(content.strip()) < len(page.body) * 0.1:
+        shrink_note = (
+            f" — WARNING: content shrank from {len(page.body)} to {len(content.strip())} chars "
+            f"(>{90}% reduction). If this was unintentional, the previous version is in git history."
+        )
 
     rel_path = _rel_path_for(page)
     try:
@@ -2146,7 +2156,7 @@ async def update_page(name: str, content: str, reason: str = "") -> str:
     commit_url = result.get("commit", {}).get("html_url", "")
     notion_note = await _maybe_notion_push(rel_path)
     link_warning = _broken_links_warning(engine, full_content, engine.key_for(page.folder, page.stem))
-    return f"Updated {rel_path}\n{commit_url}{notion_note}{link_warning}"
+    return f"Updated {rel_path}\n{commit_url}{notion_note}{link_warning}{shrink_note}"
 
 
 @mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
