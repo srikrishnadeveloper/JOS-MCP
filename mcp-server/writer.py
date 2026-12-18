@@ -351,6 +351,29 @@ class GitHubWriter:
             "GitHub branch-tip reads persistently stale (behind our own commit after retries) — retry the operation"
         )
 
+    async def _ref_at(self, commit_sha: str) -> bool:
+        """Is the branch ref currently at exactly this commit? Retries through
+        replica lag — a just-advanced ref may read stale for seconds."""
+        for attempt in range(4):
+            try:
+                r = await self._api(
+                    "GET", f"{self.base}/git/refs/heads/{self.branch}",
+                    headers=self.headers, timeout=15,
+                )
+                if r.status_code == 200:
+                    current = str((r.json().get("object") or {}).get("sha") or "")
+                    if current == commit_sha:
+                        return True
+                    # refs only move forward under force=False — if the ref is
+                    # PAST our commit the batch outcome is also achieved, but
+                    # that state is indistinguishable from someone else's later
+                    # commit, so exact-match only: conservative and correct.
+                    return False
+            except GitHubWriteError:
+                pass
+            await asyncio.sleep(0.7 * (attempt + 1))
+        return False
+
     async def _verify_write_landed(self, path: str, content: str) -> dict | None:
         """Resolve an ambiguous PUT failure: is our exact content already at path?
 
@@ -948,15 +971,34 @@ class GitHubWriter:
         if r.status_code >= 400:
             raise _github_api_error("POST", "git/commits", r)
         commit_sha = r.json()["sha"]
-        r = await client.patch(
-            f"{self.base}/git/refs/heads/{self.branch}",
-            json={"sha": commit_sha, "force": False},
-            headers=self.headers,
-            timeout=20,
-        )
+        try:
+            r = await self._api(
+                "PATCH",
+                f"{self.base}/git/refs/heads/{self.branch}",
+                json={"sha": commit_sha, "force": False},
+                headers=self.headers,
+                timeout=20,
+            )
+        except GitHubWriteError:
+            # transport exhausted — but the commit object was already created and
+            # the ref-advance MAY have landed: the batch could be live while we
+            # report failure (same phantom-write class as put_file). The ref is
+            # a single unambiguous pointer — verify before failing.
+            if await self._ref_at(commit_sha):
+                log.warning("[writer] batch ref-advance transport-failed but ref verified at our commit — recovered as success")
+                self._last_tip_sha = commit_sha
+                written_contents = {op["path"]: op.get("_final_content") for op in ops if op["action"] != "delete"}
+                return {"commit": {"sha": commit_sha, "html_url": self.base.replace("api.github.com/repos", "github.com") + f"/commit/{commit_sha}"}, "operations": len(ops), "written_contents": written_contents, "recovered": True}
+            raise
         if r.status_code == 422 and "fast forward" in r.text.lower() and _attempt < 3:
             # A concurrent commit landed mid-flight. Nothing was mutated — the
             # whole sequence is safe to retry because validation re-reads fresh state.
+            # Unless the ref already sits at OUR commit — then the "failure" was
+            # our own retried attempt colliding with the first, and the batch is live.
+            if await self._ref_at(commit_sha):
+                self._last_tip_sha = commit_sha
+                written_contents = {op["path"]: op.get("_final_content") for op in ops if op["action"] != "delete"}
+                return {"commit": {"sha": commit_sha, "html_url": self.base.replace("api.github.com/repos", "github.com") + f"/commit/{commit_sha}"}, "operations": len(ops), "written_contents": written_contents, "recovered": True}
             return await self.write_pages_atomic(ops, message=message, _attempt=_attempt + 1)
         if r.status_code >= 400:
             raise _github_api_error("PATCH", f"git/refs/heads/{self.branch}", r)
