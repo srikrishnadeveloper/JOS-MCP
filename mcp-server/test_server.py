@@ -1527,6 +1527,14 @@ Body text
     _dupes = [t for t in set(_registered) if _registered.count(t) > 1]
     test("no double-registered tools", not _dupes, f"dupes: {_dupes}")
 
+    # Instruction-coverage pin — instructions are the PRIMARY agent discovery
+    # surface: a tool not taught there effectively doesn't exist for connector
+    # users. Both ingest_url and grep_wiki shipped untaught until 2026-12-19.
+    import inspect as _insp
+    _instr_src = _insp.getsource(srv)
+    for _t in ("ingest_url", "grep_wiki", "edit_lines", "remove_lines", "page_history", "suggest_links", "recent_changes"):
+        test(f"instructions teach {_t}", _t in _instr_src, "tool invisible to agents")
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0

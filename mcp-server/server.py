@@ -1287,7 +1287,7 @@ mcp_server = FastMCP(
     port=int(os.environ.get("PORT", 8000)),
     instructions=(
         "You have access to the user's personal markdown wiki via Wiki Brain.\n\n"
-        "READ the wiki using: search to find relevant pages, then fetch (by the "
+        "READ the wiki using: search to find relevant pages, grep_wiki for exact/regex line-level matches (verbatim strings, IDs, error text), then fetch (by the "
         "id returned from search) to read a page's full markdown content. Other "
         "read tools: read_page (single page), read_pages (batch up to 10 pages in "
         "one call — use when you need several pages), get_backlinks (what links to "
@@ -1309,7 +1309,7 @@ mcp_server = FastMCP(
         "update_page to replace content, append_to_page to add sections, "
         "delete_page / delete_folder to remove, rename_page / rename_folder / "
         "move_page to reorganize, replace_section to rewrite one headed section, edit_lines to swap an exact block in place (table rows, single sentences) "
-        "in place, remove_lines to delete an exact block, write_pages to apply "
+        "in place, remove_lines to delete an exact block, ingest_url to fetch a web page or PDF into the wiki as a cited source page (use it when the user shares a link to save), write_pages to apply "
         "many create/update/delete operations in ONE atomic commit — prefer it "
         "for ingests and reorganizations that touch several pages. "
         "Prefer append_to_page, replace_section, or remove_lines, update_page_meta (tags/aliases) over update_page for small "
