@@ -39,5 +39,8 @@ jobs:
       - name: Run HTTP transport integration test
         run: python mcp-server/test_http_integration.py
 
+      - name: Run abuse-control integration test
+        run: python mcp-server/test_abuse_controls.py
+
       - name: Check demo wiki structural health
         run: python mcp-server/wiki_health.py wiki
