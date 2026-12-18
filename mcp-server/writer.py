@@ -351,6 +351,44 @@ class GitHubWriter:
             "GitHub branch-tip reads persistently stale (behind our own commit after retries) — retry the operation"
         )
 
+    async def _verify_write_landed(self, path: str, content: str) -> dict | None:
+        """Resolve an ambiguous PUT failure: is our exact content already at path?
+
+        A PUT that fails with a transport error, an exhausted 5xx, or a
+        conflict MAY still have landed server-side (the response was lost, or
+        the failure is our own retried attempt colliding with the first one).
+        Reporting failure then is the worst outcome — GitHub has the write,
+        session memory never updates, and the user is told it failed (observed
+        shape in the 2026-12-18 503 cascade). Blob content is content-derived,
+        so a byte-exact match means the write outcome is achieved regardless of
+        which attempt landed it; a mismatch means genuine conflict/failure and
+        the original error stands. Retries through contents-API replica lag.
+        Returns a synthesized put_file-shaped success dict, or None."""
+        for attempt in range(4):
+            try:
+                got = await self.get_file(path)
+            except GitHubWriteError:
+                got = None
+            if got is not None and got[0] == content:
+                tip_sha = ""
+                try:
+                    r = await self._api(
+                        "GET", f"{self.base}/git/refs/heads/{self.branch}",
+                        headers=self.headers, timeout=15,
+                    )
+                    if r.status_code == 200:
+                        tip_sha = str((r.json().get("object") or {}).get("sha") or "")
+                except Exception:
+                    pass
+                return {
+                    "content": {"path": path},
+                    "commit": {"sha": tip_sha},
+                    "written_content": content,
+                    "recovered": True,
+                }
+            await asyncio.sleep(0.8 * (attempt + 1))
+        return None
+
     async def put_file(
         self,
         path: str,
@@ -369,12 +407,31 @@ class GitHubWriter:
         if sha:
             body["sha"] = sha
         client = await self._http_client()
-        r = await self._api("PUT", f"{self.base}/contents/{path}",
-            headers=self.headers,
-            json=body,
-            timeout=30,
-        )
+        try:
+            r = await self._api("PUT", f"{self.base}/contents/{path}",
+                headers=self.headers,
+                json=body,
+                timeout=30,
+            )
+        except GitHubWriteError:
+            # transport exhausted — maximally ambiguous: the commit may have landed
+            recovered = await self._verify_write_landed(path, content)
+            if recovered is not None:
+                if recovered["commit"]["sha"]:
+                    self._last_tip_sha = recovered["commit"]["sha"]
+                log.warning("[writer] PUT %s transport-failed but content verified present — recovered as success", path)
+                return recovered
+            raise
         if r.status_code >= 400:
+            if r.status_code in (409, 422) or r.status_code >= 500:
+                # possibly our own first attempt landing before a retried one —
+                # content-exact verification disambiguates from a genuine conflict
+                recovered = await self._verify_write_landed(path, content)
+                if recovered is not None:
+                    if recovered["commit"]["sha"]:
+                        self._last_tip_sha = recovered["commit"]["sha"]
+                    log.warning("[writer] PUT %s failed %s but content verified present — recovered as success", path, r.status_code)
+                    return recovered
             raise _github_api_error("PUT", path, r)
         data = r.json()
         _commit = data.get("commit") or {}

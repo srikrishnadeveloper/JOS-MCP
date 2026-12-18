@@ -1560,6 +1560,67 @@ Body text
     for _t in ("ingest_url", "grep_wiki", "edit_lines", "remove_lines", "page_history", "suggest_links", "recent_changes"):
         test(f"instructions teach {_t}", _t in _instr_src, "tool invisible to agents")
 
+    # Ambiguous-write recovery pins — 2026-12-19. A PUT that 5xx/transport-fails
+    # or conflicts MAY still have landed server-side; content-exact verification
+    # disambiguates. Reporting failure when the write landed leaves memory
+    # diverged from GitHub with the user told it failed — the worst outcome.
+    import base64 as _b64
+    import writer as _wmod
+    from writer import GitHubWriter as _GW, GitHubWriteError as _GWE
+
+    class _FakeResp:
+        def __init__(self, status, payload=None, text=""):
+            self.status_code = status
+            self._payload = payload or {}
+            self.text = text
+        def json(self):
+            return self._payload
+
+    def _fake_writer(get_file_result, put_status=503):
+        w = _GW.__new__(_GW)
+        w.branch = "main"
+        w.base = "https://api.github.com/repos/x/y"
+        w.headers = {}
+        w._last_tip_sha = None
+        async def fake_api(method, url, **kw):
+            if method == "PUT":
+                return _FakeResp(put_status, {"message": "boom"}, text="err")
+            if method == "GET" and "/contents/" in url:
+                if get_file_result is None:
+                    return _FakeResp(404, text="nf")
+                content, sha = get_file_result
+                return _FakeResp(200, {"content": _b64.b64encode(content.encode()).decode(), "sha": sha})
+            if method == "GET" and "refs" in url:
+                return _FakeResp(200, {"object": {"sha": "tipsha123"}})
+            return _FakeResp(404, text="nf")
+        w._api = fake_api
+        async def fake_client():
+            return None
+        w._http_client = fake_client
+        return w
+
+    _orig_sleep = asyncio.sleep
+    async def _fast_sleep(s):
+        await _orig_sleep(0.001)
+    _wmod.asyncio.sleep = _fast_sleep
+    try:
+        _r = asyncio.run(_fake_writer(("exact content", "s")).put_file("wiki/t.md", "exact content", "m"))
+        test("ambiguous 503 with landed content recovers as success", _r.get("recovered") is True, repr(_r)[:80])
+        try:
+            asyncio.run(_fake_writer(None).put_file("wiki/t.md", "exact content", "m"))
+            test("503 with content absent still raises", False, "wrongly succeeded")
+        except _GWE:
+            test("503 with content absent still raises", True, "")
+        _r = asyncio.run(_fake_writer(("exact content", "s"), put_status=409).put_file("wiki/t.md", "exact content", "m"))
+        test("409 retry-collision with own content recovers", _r.get("recovered") is True, repr(_r)[:80])
+        try:
+            asyncio.run(_fake_writer(("someone else", "s"), put_status=409).put_file("wiki/t.md", "exact content", "m"))
+            test("409 genuine conflict (different content) still raises", False, "wrongly succeeded")
+        except _GWE:
+            test("409 genuine conflict (different content) still raises", True, "")
+    finally:
+        _wmod.asyncio.sleep = _orig_sleep
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0
