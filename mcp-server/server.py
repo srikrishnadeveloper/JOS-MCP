@@ -939,6 +939,14 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
                 # undetectably. Count is metadata only, never names/content.
                 "wiki_source": _WIKI_SOURCE,
                 "wiki_pages": len(_get_engine().pages),
+                # Whether write credentials are CONFIGURED (never the values) —
+                # with default-on hydration, demo + creds-configured means
+                # hydration itself failed; demo + no-creds means the service
+                # simply can't reach the vault. One curl now distinguishes.
+                "write_configured": bool(
+                    os.environ.get("GITHUB_TOKEN", "").strip()
+                    and os.environ.get("GITHUB_REPO", "").strip()
+                ),
             })
 
         q_token = request.query_params.get("token", "")
