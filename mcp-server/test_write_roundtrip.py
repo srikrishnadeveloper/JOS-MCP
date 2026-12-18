@@ -265,7 +265,7 @@ async def run():
                 t, _ = await call("read_page", {"name": probe_rel})
                 check("meta tag visible after write", "rt-meta-tag" in t, t[:110])
                 t, _ = await call("read_page", {"name": "rt meta alias"})
-                check("page resolvable by new alias", probe_stem in t, t[:110])
+                check("page resolvable by new alias", probe_stem in t, f"stem={probe_stem!r} present={probe_stem in t} resp={t[:90]!r}")
                 t, _ = await call("update_page_meta", {"name": probe_rel, "remove_tags": ["rt-meta-tag"]})
                 check("meta remove over wire", "metadata updated" in t.lower() or "no change" in t.lower(), t[:110])
 
@@ -318,8 +318,8 @@ async def run():
                 # probe mid-move in probe-rt/sub/ (observed live: debris survived in
                 # the vault index for hours) — sweep both possible locations.
                 t, _ = await call("delete_page", {"name": probe_rel, "reason": "roundtrip probe cleanup", "force": True})
-                await call("delete_page", {"name": f"probe-rt/sub/{probe_stem}", "reason": "roundtrip stranded-probe sweep", "force": True})
                 check("delete_page cleanup", "http" in t or "elet" in t.lower(), t[:100])
+                await call("delete_page", {"name": f"probe-rt/sub/{probe_stem}", "reason": "roundtrip stranded-probe sweep", "force": True})
 
             await asyncio.sleep(2)
             t, _ = await call("read_page", {"name": probe_rel})
@@ -328,8 +328,13 @@ async def run():
             # 7. INVERSE-CONTROL: verify against the GitHub API directly —
             #    wire-level reads could be served from stale in-memory state
             import urllib.request, json as j
+            _mreq = urllib.request.Request(
+                f"https://api.github.com/repos/{REPO}",
+                headers={"Authorization": f"Bearer {TOKEN}", "Accept": "application/vnd.github+json"},
+            )
+            vault_branch = j.loads(urllib.request.urlopen(_mreq, timeout=15).read()).get("default_branch", "master")
             req = urllib.request.Request(
-                f"https://api.github.com/repos/{REPO}/contents/wiki/probe-rt/{probe_stem}.md",
+                f"https://api.github.com/repos/{REPO}/contents/wiki/probe-rt/{probe_stem}.md?ref={vault_branch}",
                 headers={"Authorization": f"Bearer {TOKEN}", "Accept": "application/vnd.github+json"},
             )
             try:
