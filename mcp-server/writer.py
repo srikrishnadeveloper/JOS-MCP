@@ -213,7 +213,10 @@ class GitHubWriter:
         name = name.strip(" /.md")
         if not name or "/" in name or "\\" in name or ".." in folder.split("/") + [name]:
             raise GitHubWriteError(f"Invalid page path: {folder}/{name}")
-        path = f"wiki/{folder}/{name}.md"
+        # Root-level pages live at wiki/<name>.md — a naive f-string renders an
+        # empty folder as wiki//name.md, which GitHub rejects as malformed (422),
+        # and the literal folder name "root" must not become a bogus wiki/root/.
+        path = f"wiki/{folder}/{name}.md" if folder and folder != "root" else f"wiki/{name}.md"
 
         # Abort if exists
         existing = await self.get_file(path)
@@ -225,7 +228,8 @@ class GitHubWriter:
         validate_wiki_markup(full)
         _enforce_page_size(full)
 
-        return await self.put_file(path, full, f"chatgpt: create {folder}/{name}")
+        display = f"{folder}/{name}" if folder and folder != "root" else name
+        return await self.put_file(path, full, f"chatgpt: create {display}")
 
     async def update_wiki_page(
         self,
@@ -425,6 +429,11 @@ class GitHubWriter:
         """Move all files from wiki/<old>/ to wiki/<new>/ in a single atomic commit."""
         old_folder = old_folder.strip("/ ")
         new_folder = new_folder.strip("/ ")
+        # Same wiki/-prefix tolerance as delete_wiki_folder_atomic.
+        if old_folder.startswith("wiki/"):
+            old_folder = old_folder[len("wiki/"):]
+        if new_folder.startswith("wiki/"):
+            new_folder = new_folder[len("wiki/"):]
         old_base = f"wiki/{old_folder}"
         new_base = f"wiki/{new_folder}"
         client = await self._http_client()
@@ -635,6 +644,12 @@ class GitHubWriter:
         advances once the deletion tree and commit exist.
         """
         folder = folder.strip("/ ")
+        # Tolerate a wiki/-prefixed argument: sibling methods (delete_wiki_page)
+        # take repo-relative paths WITH the prefix, so callers reasonably pass it
+        # here too — without normalization the function looks for wiki/wiki/x and
+        # reports a real folder as missing (caught by live integration test).
+        if folder.startswith("wiki/"):
+            folder = folder[len("wiki/"):]
         base = f"wiki/{folder}"
         client = await self._http_client()
 
@@ -855,6 +870,11 @@ def _update_meta_on_write(current_fm_text: str, new_body: str) -> str:
     data["heading_count"] = meta["heading_count"]
     if meta["wikilinks"]:
         data["wikilinks"] = meta["wikilinks"][:20]
+    # The summary describes the body — after a full replace the old sentence is
+    # stale metadata masquerading as current (caught by live integration test:
+    # 'old body gone' failed because the summary still quoted it).
+    if meta.get("summary"):
+        data["summary"] = meta["summary"]
 
     yaml_text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True, default_flow_style=False)
     return "---\n" + yaml_text + "---\n" + current_fm_text[match.end():]

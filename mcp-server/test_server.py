@@ -1044,6 +1044,20 @@ Body text
     test("read_page reports ambiguity explicitly", "is ambiguous" in src)
 
 
+
+    print("\n45. Writer path normalization (live-caught fixes)")
+    import writer as wr_live, inspect as _insp
+    src_w = _insp.getsource(wr_live.GitHubWriter.create_wiki_page)
+    test("empty folder does not produce wiki// double slash", 'f"wiki/{name}.md"' in src_w)
+    test("root literal does not become wiki/root/", '!= "root"' in src_w)
+    src_d = _insp.getsource(wr_live.GitHubWriter.delete_wiki_folder_atomic)
+    test("folder delete tolerates wiki/ prefix", 'startswith("wiki/")' in src_d)
+    src_r = _insp.getsource(wr_live.GitHubWriter.rename_wiki_folder_atomic)
+    test("folder rename tolerates wiki/ prefix", 'startswith("wiki/")' in src_r)
+    src_u = _insp.getsource(wr_live._update_meta_on_write)
+    test("summary refreshes on write", 'data["summary"] = meta["summary"]' in src_u)
+
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0
