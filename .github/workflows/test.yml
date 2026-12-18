@@ -33,6 +33,9 @@ jobs:
       - name: Run Notion sync tests
         run: python mcp-server/test_notion_sync.py
 
+      - name: Search-quality eval gate
+        run: python mcp-server/eval_search.py
+
       - name: Run wiki health tests
         run: python mcp-server/test_wiki_health.py
 
