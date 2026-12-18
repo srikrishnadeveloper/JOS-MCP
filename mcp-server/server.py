@@ -18,7 +18,7 @@ HOW IT RUNS:
   Local:  python server.py  →  stdio  →  Cursor spawns this as a subprocess
   Cloud:  Docker on Render  →  HTTP   →  ChatGPT calls https://you.onrender.com/mcp
 
-TOOLS: 8 read · 9 write · 3 notion-sync · 2 resources — see README.md
+TOOLS: 19 read · 13 write · 3 notion-sync · 1 fetch · 2 resources — see README.md
   ChatGPT connectors use the `search` + `fetch` pair (OpenAI MCP schema);
   `search` returns {results:[{id,title,url}]} and `fetch` returns the full
   markdown of a page by id so ChatGPT can display and cite it.

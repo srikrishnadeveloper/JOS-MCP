@@ -1135,6 +1135,12 @@ Body text
     test("prompts reference only real tools", not _missing_refs,
          f"missing: {sorted(set(_missing_refs))}" if _missing_refs else "all references valid")
 
+    # -- 48b. Header tool-count honesty: the TOOLS: line must not drift --
+    _hdr = _re2.search(r"TOOLS: (.+?) — see README", _src)
+    _hdr_total = sum(int(n) for n in _re2.findall(r"(\d+) (?:read|write|notion-sync|fetch)", _hdr.group(1))) if _hdr else 0
+    test("header TOOLS count matches registry", _hdr_total == len(_registered),
+         f"header sums to {_hdr_total}, registry has {len(_registered)}")
+
     # -- 49. Search quality eval: query -> expected top hit (precision@1) --
     print("\n49. Search quality eval")
     _eval_cases = [
