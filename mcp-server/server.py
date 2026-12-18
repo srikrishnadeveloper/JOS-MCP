@@ -3245,6 +3245,124 @@ async def update_page(name: str, content: str, reason: str = "") -> str:
     return f"Updated {rel_path}\n{commit_url}{notion_note}{link_warning}{shrink_note}"
 
 
+@mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True))
+async def update_page_meta(name: str, add_tags: list[str] | None = None, remove_tags: list[str] | None = None,
+                           add_aliases: list[str] | None = None, remove_aliases: list[str] | None = None,
+                           reason: str = "") -> str:
+    """Add or remove tags/aliases in a page's frontmatter without touching the body.
+
+    The metadata-curation write: tagging sweeps and alias authoring (aliases
+    rank in search as curated synonyms) should never require a full-body
+    update_page rewrite — wholesale replacement risks the body for a
+    one-line metadata change.
+
+    Args:
+        name:          page stem, title, or alias.
+        add_tags:      tags to add (deduplicated, existing preserved).
+        remove_tags:   tags to remove (absent ones ignored).
+        add_aliases:   aliases to add.
+        remove_aliases: aliases to remove.
+        reason:        short reason for the commit message.
+    """
+    if get_writer is None:
+        return "Error: write tools not available."
+    try:
+        writer = get_writer()
+    except GitHubWriteError as e:
+        return f"Error: {e}"
+    if not any([add_tags, remove_tags, add_aliases, remove_aliases]):
+        return "Error: nothing to change — pass add_tags/remove_tags/add_aliases/remove_aliases."
+
+    engine = _get_engine()
+    page = engine.get_page(name)
+    if not page:
+        return f"Page not found: {name}"
+    if msg := _write_guard_page(page):
+        return f"Error: {msg}"
+
+    import yaml as _yaml
+    # Memory-first: the session's own writes are the synchronous truth — GitHub
+    # contents reads lag seconds behind and would silently drop them here.
+    content = page.content
+    m = re.match(r"^---\n(.*?)\n---\n", content, re.S)
+    if not m:
+        return f"Error: `{name}` has no frontmatter block — use update_page to add one first."
+    try:
+        fm = _yaml.safe_load(m.group(1)) or {}
+    except _yaml.YAMLError as e:
+        return f"Error: frontmatter is not parseable YAML ({e}) — repair with update_page first."
+    if not isinstance(fm, dict):
+        return "Error: frontmatter is not a mapping — repair with update_page first."
+
+    def _list(key):
+        val = fm.get(key, [])
+        if isinstance(val, str):
+            val = [val]
+        return list(val) if isinstance(val, list) else []
+
+    changed = []
+    for key, adds, removes in (("tags", add_tags, remove_tags), ("aliases", add_aliases, remove_aliases)):
+        cur = _list(key)
+        before = list(cur)
+        for item in (adds or []):
+            item = str(item).strip()
+            if item and item not in cur:
+                cur.append(item)
+        if removes:
+            drop = {str(x).strip().lower() for x in removes}
+            cur = [x for x in cur if str(x).lower() not in drop]
+        if cur != before:
+            fm[key] = cur
+            changed.append(f"{key}: {before} → {cur}")
+
+    if not changed:
+        return f"No change — `{name}` already has the requested metadata."
+
+    # The vault-convention updated field moves with any write; body metrics do
+    # not (the body is untouched here).
+    from datetime import date as _date
+    fm["updated"] = _date.today().isoformat()
+
+    fm_text = _yaml.safe_dump(fm, sort_keys=False, allow_unicode=True).rstrip()
+    new_content = "---\n" + fm_text + "\n---\n" + content[m.end():]
+
+    rel_path = _rel_path_for(page)
+    # update_wiki_page cannot be used here: it is body-oriented BY DESIGN — it
+    # strips the caller's frontmatter and rebuilds it from the stored document,
+    # which discards the very metadata changes this tool exists to make (caught
+    # by the wire probe: tags silently dropped on every call). Write the full
+    # document through put_file directly; the write-size/markup guards don't
+    # apply since only frontmatter lines changed.
+    try:
+        existing = await writer.get_file(rel_path)
+        if existing is None:
+            return f"Error: page not found on GitHub: {rel_path}"
+        sha = existing[1]
+        msg = f"chatgpt: meta {rel_path}"
+        if reason:
+            msg += f" — {reason[:100]}"
+        result = await writer.put_file(rel_path, new_content, msg, sha=sha)
+    except GitHubWriteError as e:
+        return f"Error: {e}"
+
+    # The payload just written is the synchronous truth — re-reading GitHub
+    # within seconds can return pre-write content (eventual consistency).
+    written = result.get("written_content")
+    if written is not None:
+        full_content = written
+    else:
+        try:
+            refreshed = await writer.get_file(rel_path)
+            full_content = refreshed[0] if refreshed else new_content
+        except Exception:
+            full_content = new_content
+    _refresh_page_in_engine(engine, page, full_content)
+    _write_local_copy(page.folder, page.stem, full_content)
+
+    commit_url = result.get("commit", {}).get("html_url", "")
+    return f"Metadata updated on {rel_path} — " + "; ".join(changed) + f"\n{commit_url}"
+
+
 @mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
 async def append_to_page(name: str, content: str, heading: str = "") -> str:
     """Append content to an existing page, optionally under a heading.
