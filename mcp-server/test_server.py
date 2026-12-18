@@ -951,6 +951,39 @@ Body text
     test("broken yaml untouched not worsened", out_b == broken)
 
 
+
+    print("\n40. Append auto-retry on write conflict")
+    class RetryWriter(writer_mod.GitHubWriter):
+        def __init__(self):
+            super().__init__("tok", "owner/repo")
+            self.puts = 0
+            self.gets = 0
+        async def get_file(self, path):
+            self.gets += 1
+            return (f"content v{self.gets}", f"sha{self.gets}")
+        async def put_file(self, path, content, msg, sha=None):
+            self.puts += 1
+            if self.puts == 1:
+                raise writer_mod.GitHubWriteError("GitHub PUT failed with status 409 — conflict")
+            self.final = content
+            return {"commit": {"html_url": "ok"}}
+    rw = RetryWriter()
+    asyncio.run(rw.append_to_wiki_page("wiki/x.md", "appended"))
+    test("conflict retried exactly once", rw.puts == 2)
+    test("fresh state re-read before retry", rw.gets == 2)
+    test("append lands in final content", "appended" in rw.final)
+    class AlwaysConflict(RetryWriter):
+        async def put_file(self, path, content, msg, sha=None):
+            self.puts += 1
+            raise writer_mod.GitHubWriteError("GitHub PUT failed with status 409 — conflict")
+    ac = AlwaysConflict()
+    try:
+        asyncio.run(ac.append_to_wiki_page("wiki/x.md", "text"))
+        test("persistent conflict surfaces after single retry", False)
+    except writer_mod.GitHubWriteError:
+        test("persistent conflict surfaces after single retry", ac.puts == 2)
+
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0

@@ -270,21 +270,33 @@ class GitHubWriter:
         If the heading doesn't exist, a new ## heading is created at the end.
         Otherwise content is appended at the very end.
         """
-        existing = await self.get_file(rel_path)
-        if existing is None:
-            raise GitHubWriteError(f"Page not found on GitHub: {rel_path}")
-        current, sha = existing
-        new_content = _append_under_heading(current, content, heading)
-        # Refresh updated_at + metrics in frontmatter; count only the markdown body,
-        # not the YAML metadata block itself.
-        if new_content.startswith("---"):
-            new_content = _update_meta_on_write(new_content, _body_without_frontmatter(new_content))
-        validate_wiki_markup(new_content)
-        _enforce_page_size(new_content)
         msg = f"chatgpt: append to {rel_path}"
         if heading:
             msg += f" ({heading[:50]})"
-        return await self.put_file(rel_path, new_content, msg, sha=sha)
+
+        # Append is the ONE write safe to auto-retry on conflict: the result is
+        # a pure function of whatever the current content is — both writers'
+        # appends land, nothing is clobbered. update/replace must surface the
+        # conflict instead because retrying those would destroy the other write.
+        for attempt in (1, 2):
+            existing = await self.get_file(rel_path)
+            if existing is None:
+                raise GitHubWriteError(f"Page not found on GitHub: {rel_path}")
+            current, sha = existing
+            new_content = _append_under_heading(current, content, heading)
+            # Refresh updated_at + metrics in frontmatter; count only the markdown body,
+            # not the YAML metadata block itself.
+            if new_content.startswith("---"):
+                new_content = _update_meta_on_write(new_content, _body_without_frontmatter(new_content))
+            validate_wiki_markup(new_content)
+            _enforce_page_size(new_content)
+            try:
+                return await self.put_file(rel_path, new_content, msg, sha=sha)
+            except GitHubWriteError as e:
+                if attempt == 1 and "409" in str(e):
+                    log.info("append conflict on %s — retrying once against fresh state", rel_path)
+                    continue
+                raise
 
     async def replace_section_in_wiki_page(
         self,
