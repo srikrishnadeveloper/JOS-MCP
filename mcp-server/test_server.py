@@ -642,6 +642,14 @@ Body text
     test("delete ref update is final", fkd.calls[-1][0] == "PATCH")
 
 
+    print("\n25. Page resource template")
+    import server as srv_res
+    out = srv_res.resource_page("task-tracker")
+    test("page resource returns content", "Task Tracker" in out and len(out) > 100)
+    test("missing page resource is explicit", "not found" in srv_res.resource_page("no-such-page"))
+    test("resource output passes redaction", "sk-" not in srv_res.resource_page("task-tracker"))
+
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0

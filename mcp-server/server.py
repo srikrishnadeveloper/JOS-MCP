@@ -1160,6 +1160,21 @@ def resource_index() -> str:
     engine = _get_engine()
     page = engine.get_page("index")
     return sanitize.safe_content(page) if page else "Index not found."
+@mcp_server.resource("wiki://page/{name}")
+def resource_page(name: str) -> str:
+    """Any wiki page as a first-class resource — clients can subscribe to or
+    reference pages directly instead of tool-calling read_page. Same privacy
+    boundary: private pages return the placeholder, everything is redacted."""
+    engine = _get_engine()
+    page = engine.get_page(name)
+    if not page:
+        return f"Page `{name}` not found."
+    if sanitize.is_private(page):
+        return sanitize.private_placeholder(page)
+    title = page.title or page.stem
+    return sanitize.redact(f"# {title}\n\n{page.body}")
+
+
 @mcp_server.resource("wiki://status")
 async def resource_status() -> str:
     """System status — git details, wiki metrics, recent activity."""
