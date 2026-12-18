@@ -1549,17 +1549,24 @@ async def grep_wiki(pattern: str, folder: str = "", max_results: int = 30, ignor
     engine = _get_engine()
 
     flags = re.IGNORECASE if ignore_case else 0
-    import warnings as _warnings
     try:
-        with _warnings.catch_warnings():
-            # compiling text like "[[wikilink" fires a nested-set FutureWarning
-            # before erroring into the literal fallback — keep it out of server logs
-            _warnings.simplefilter("ignore", FutureWarning)
-            rx = re.compile(pattern, flags)
-    except re.error:
-        rx = re.compile(re.escape(pattern), flags)
+        # the regex module (not stock re): nested-quantifier patterns are
+        # memoized instead of exponential, and search accepts a timeout —
+        # stock re lets one catastrophic pattern hang the server process.
+        rx = unicode_regex.compile(pattern, flags)
+    except Exception:
+        rx = unicode_regex.compile(unicode_regex.escape(pattern), flags)
     if rx.pattern in ("", ".*", "^", "$"):
         return "Error: pattern matches everything — be more specific."
+
+    timeout_lines = [0]
+
+    def _rx_search(line: str, _rx=rx):
+        try:
+            return _rx.search(line, timeout=0.5)
+        except TimeoutError:
+            timeout_lines[0] += 1
+            return None
 
     blocks: list[str] = []
     match_count = 0
@@ -1573,7 +1580,7 @@ async def grep_wiki(pattern: str, folder: str = "", max_results: int = 30, ignor
             continue
         pages_scanned += 1
         lines = page.body.split("\n")
-        hits = [i for i, line in enumerate(lines) if rx.search(line)]
+        hits = [i for i, line in enumerate(lines) if _rx_search(line)]
         if not hits:
             continue
         budget = max_results - match_count
@@ -1606,11 +1613,16 @@ async def grep_wiki(pattern: str, folder: str = "", max_results: int = 30, ignor
             truncated = True  # budget exhausted — more matches may exist in unscanned pages
             break
 
+    timeout_note = ""
+    if timeout_lines[0]:
+        timeout_note = f" (note: {timeout_lines[0]} line(s) skipped — pattern hit the 0.5s/line backtracking guard; simplify it for reliable results)"
     if not blocks:
-        return f"No matches for `{pattern}` across {pages_scanned} pages."
+        return f"No matches for `{pattern}` across {pages_scanned} pages.{timeout_note}"
     header = f"**{match_count}{'+' if truncated else ''} match(es)** for `{pattern}`"
     if folder:
         header += f" in `{folder}`"
+    if timeout_lines[0]:
+        header += f" — {timeout_lines[0]} line(s) skipped by the backtracking guard"
     joiner = "\n--\n" if context_lines else "\n"
     return header + "\n\n" + joiner.join(blocks)
 
