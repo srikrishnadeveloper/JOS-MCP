@@ -1678,7 +1678,7 @@ def prompt_ingest_source(source_path: str) -> str:
 
 1. **Read** the source completely — never modify it (raw sources are immutable).
 2. **Summarize** into `wiki/sources/` if the source is substantial.
-3. **Update related pages** — find affected entities with `search_pages`, extend them rather than duplicating.
+3. **Update related pages** — find affected entities with `search`, extend them rather than duplicating.
 4. **Create entity pages** for new people, projects, or concepts that appear.
 5. **Cross-link** everything with `[[wikilinks]]` in both directions where sensible.
 6. **Update** `wiki/index.md` (if the source changes the wiki's map) and append to `wiki/changelog.md`.
@@ -1695,7 +1695,7 @@ def prompt_wiki_maintenance() -> str:
     return """Perform a wiki maintenance pass:
 
 1. Run `wiki_health_check` and triage every reported issue.
-2. **Broken wikilinks** — search for the intended target with `search_pages`; fix the link or create the missing stub page.
+2. **Broken wikilinks** — search for the intended target with `search`; fix the link or create the missing stub page.
 3. **Malformed frontmatter** — correct yaml to the schema (title, tags, created, updated, sources).
 4. **Duplicate pages** — merge content into the canonical page, redirect or delete the copy with `delete_page` (destructive — confirm which is canonical first).
 5. Verify with `wiki_health_check` again — every fix must reduce the issue count, never introduce new ones."""
@@ -1710,7 +1710,7 @@ def prompt_answer_question(question: str) -> str:
     return f"""Answer this question using the wiki as the source of truth: **{question}**
 
 Method:
-1. `search_pages` for the key entities and terms in the question.
+1. `search` for the key entities and terms in the question.
 2. `read_page` the most relevant hits — follow their `[[wikilinks]]` for context.
 3. Answer ONLY what the wiki supports. Cite pages as [[Page Name]] inline.
 4. If the wiki doesn't cover it, say so explicitly — never invent content. Suggest what source would need to be ingested to answer it.
