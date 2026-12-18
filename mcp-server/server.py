@@ -1243,7 +1243,10 @@ def suggest_links(name: str, limit: int = 10) -> dict[str, Any]:
             break
 
     summary = (
-        f"{len(suggestions)} unlinked mention(s) in `{page.stem}` — linking them strengthens the graph."
+        f"{len(suggestions)} unlinked mention(s) in `{page.stem}`. "
+        "Link only genuine narrative mentions — a name inside a table row that "
+        "summarizes another page's contents is descriptive, not a navigation "
+        "dead-end; over-linking makes the graph noisier, not richer."
         if suggestions else f"No unlinked mentions found in `{page.stem}`."
     )
     return {"page": page.stem, "suggestions": suggestions, "summary": summary}
