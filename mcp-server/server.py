@@ -999,6 +999,72 @@ def get_backlinks(name: str) -> dict[str, Any]:
     }
 
 
+@mcp_server.tool(
+    structured_output=True,
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+)
+def read_pages(names: list[str], max_chars_per_page: int = 2000) -> dict[str, Any]:
+    """Read several wiki pages in one call — the batch form of read_page.
+
+    Reference-server discipline: partial success is never disguised. Found
+    pages carry their (truncated) content; missing names are listed in
+    `skipped` AND reported in the summary text, never silently dropped.
+
+    Args:
+        names: page identifiers — stems, titles, or aliases (at most 10)
+        max_chars_per_page: per-page body cap, 200..20000 (default 2000)
+    """
+    if not names:
+        return {"pages": [], "skipped": [], "summary": "No page names given."}
+    if len(names) > 10:
+        return {"pages": [], "skipped": [], "summary": f"Error: at most 10 pages per call (got {len(names)})."}
+    max_chars_per_page = max(200, min(20000, max_chars_per_page))
+
+    engine = _get_engine()
+    engine._prune_deleted_pages()
+    engine._refresh_external_changes()
+
+    pages_out: list[dict[str, Any]] = []
+    skipped: list[str] = []
+    private_count = 0
+    for raw in names:
+        name = str(raw).strip()[:200]
+        if not name:
+            continue
+        page = engine.get_page(name)
+        if not page:
+            skipped.append(name)
+            continue
+        if sanitize.is_private(page):
+            private_count += 1
+            pages_out.append({
+                "page": page.stem, "title": page.title, "folder": page.folder,
+                "body": sanitize.private_placeholder(page), "private": True, "truncated": False,
+            })
+            continue
+        body = sanitize.redact(page.body[:max_chars_per_page])
+        truncated = len(page.body) > max_chars_per_page
+        if truncated:
+            body += f"\n\n[… truncated — {len(page.body) - max_chars_per_page} more chars; read_page for full content]"
+        pages_out.append({
+            "page": page.stem, "title": page.title, "folder": page.folder,
+            "body": body, "private": False, "truncated": truncated,
+        })
+
+    lines = [f"## Batch read — {len(pages_out)} page(s)"]
+    for p in pages_out:
+        lines.append(f"\n### {p['title']} (`{p['folder']}/{p['page']}`){' [TRUNCATED]' if p['truncated'] else ''}{' [PRIVATE]' if p['private'] else ''}")
+        lines.append(p["body"])
+    if skipped:
+        lines.append(f"\n**Skipped — not found:** {', '.join(f'`{s}`' for s in skipped)}")
+    return {
+        "pages": pages_out,
+        "skipped": skipped,
+        "private_count": private_count,
+        "summary": "\n".join(lines),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Status helpers — git + filesystem metadata for get_status / wiki://status
 # ---------------------------------------------------------------------------
