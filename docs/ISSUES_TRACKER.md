@@ -48,6 +48,22 @@ Fixed and covered by regression tests:
 
 ## Summary
 
+**Reconciliation 2026-12-18 (second wave — atomicity, transport, graph integrity):** a full verification pass over live behavior, end-to-end through the real MCP protocol and the HTTP transport. Newly fixed, all regression-pinned:
+
+- **CRITICAL — HTTP transport was completely broken.** `BodyLimitMiddleware` consumed request bodies inside `BaseHTTPMiddleware`, which starlette >= 1.x never replays downstream: every JSON-RPC POST to `/mcp` failed with "parse error at char 0". The entire cloud-facing surface (ChatGPT connectors) could never initialize. Rewritten as pure ASGI with correct SSE disconnect delegation; verified with live curl round trips.
+- **Folder rename/delete split-state hazard closed.** The per-file contents-API loop could leave folders split across two locations on mid-loop failure. Both now use the git-data API: one commit, blob SHAs reused, the ref advancing only after the new tree exists.
+- **Rename preserves inbound links, atomically.** Renaming a page used to silently break every `[[wikilink]]` pointing at it. Linking pages are rewritten in the SAME commit as the move (case-insensitive, alias/section suffixes preserved).
+- **Delete protects inbound links.** Deleting a linked page fails closed with the exact linker list unless `force=true`.
+- **Backlinks implemented.** The wiki graph is now traversable in both directions (`get_backlinks`); islands visible.
+- **Resolution confinement.** `work/diary` no longer silently serves `personal/diary` — slash paths are confined to their stated folder.
+- **Catastrophic content-loss guards.** Empty updates rejected; >90% shrinkage warns; empty creates rejected.
+- **Fenced-code correctness everywhere.** `#` lines and `[[links]]` inside fenced code no longer mistarget section edits, corrupt appends, or create phantom graph edges.
+- **Startup resilience.** One unreadable file no longer kills the server.
+- **Input bounds.** 2048-char query cap, 64-word flood rejection, 500-char name cap — stdio has no body-limit protection.
+- **Notion sync dry-run** for both directions; write errors carry retry guidance; page resolution 56x faster (prune throttled); batch `read_pages`; five workflow prompts; `wiki://page/{name}` resource template; `replace_section` for targeted edits.
+
+Suite: 201/201 main, 62/62 notion, 15/15 health.
+
 **Reconciliation 2026-12-17:** every heading now carries a verified status marker. 29 items verified FIXED (with regression evidence in the 117/117-passing suite or direct code inspection), 5 verified OBSOLETE (feature absent from this fork — memory layer and `search_prompts` live only in the private deployment). 31 items remain genuinely open, all MEDIUM/LOW/INFO severity: documentation drift (DOC-*), polish (SAN-*, SCRIPT-001, TEST-001), and informational notes. No open CRITICAL or HIGH items remain.
 
 | Severity | Open |
