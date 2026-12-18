@@ -18,7 +18,7 @@ HOW IT RUNS:
   Local:  python server.py  →  stdio  →  Cursor spawns this as a subprocess
   Cloud:  Docker on Render  →  HTTP   →  ChatGPT calls https://you.onrender.com/mcp
 
-TOOLS: 19 read · 15 write · 3 notion-sync · 1 fetch · 2 resources — see README.md
+TOOLS: 20 read · 15 write · 3 notion-sync · 1 fetch · 2 resources — see README.md
   ChatGPT connectors use the `search` + `fetch` pair (OpenAI MCP schema);
   `search` returns {results:[{id,title,url}]} and `fetch` returns the full
   markdown of a page by id so ChatGPT can display and cite it.
@@ -1535,6 +1535,66 @@ def _read_page_missing(name: str, suggestions: list[str], summary: str, ambiguou
 #        ChatGPT calls search first, then fetch(id) to pull a page's FULL markdown
 #        so it can display and cite it. Without a conforming fetch tool the
 #        connector finds pages but never shows their content.
+@mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+async def grep_wiki(pattern: str, folder: str = "", max_results: int = 30, ignore_case: bool = True) -> str:
+    """Exact-substring or regex search across all page content — precision complement
+    to ranked search: use it for verbatim strings, error messages, IDs, or syntax.
+
+    Args:
+        pattern:     text or regex to match (invalid regex falls back to literal text).
+        folder:      restrict to one folder (default: all).
+        max_results: cap on returned matches (default 30).
+        ignore_case: case-insensitive matching (default true).
+
+    Returns matching lines with page keys and line numbers — pair with read_page's
+    offset/limit windows to jump straight to context. Privacy gates apply exactly
+    as in search/read_page.
+    """
+    pattern = (pattern or "").strip()
+    if not pattern:
+        return "Error: pattern is required."
+    if len(pattern) > 500:
+        return "Error: pattern too long (max 500 characters)."
+    engine = _get_engine()
+
+    flags = re.IGNORECASE if ignore_case else 0
+    try:
+        rx = re.compile(pattern, flags)
+    except re.error:
+        rx = re.compile(re.escape(pattern), flags)
+    if rx.pattern in ("", ".*", "^", "$"):
+        return "Error: pattern matches everything — be more specific."
+
+    matches: list[str] = []
+    pages_scanned = 0
+    truncated = False
+    for key in sorted(engine.pages):
+        page = engine.pages[key]
+        if folder and page.folder != folder.strip().strip("/"):
+            continue
+        if sanitize.is_private(page):
+            continue
+        pages_scanned += 1
+        for i, line in enumerate(page.body.split("\n"), 1):
+            if rx.search(line):
+                text = line.strip()
+                if len(text) > 160:
+                    text = text[:157] + "..."
+                matches.append(f"`{key}`:{i}: {text}")
+                if len(matches) >= max_results:
+                    truncated = True
+                    break
+        if truncated:
+            break
+
+    if not matches:
+        return f"No matches for `{pattern}` across {pages_scanned} pages."
+    header = f"**{len(matches)}{'+' if truncated else ''} match(es)** for `{pattern}`"
+    if folder:
+        header += f" in `{folder}`"
+    return header + "\n\n" + "\n".join(matches)
+
+
 @mcp_server.tool(
     structured_output=True,
     annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),

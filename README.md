@@ -149,6 +149,7 @@ python mcp-server/test_server.py
 | Read | Write |
 |------|-------|
 | `search` | `create_folder` |
+| `grep_wiki` (exact/regex) | |
 | `fetch` | `create_page` |
 | `read_page` | `update_page` |
 | `read_pages` (batch) | `append_to_page` |
