@@ -60,6 +60,60 @@ for _d in ("wiki/probe-rt/fld", "wiki/probe-rt/fld2", "wiki/probe-rt/sub"):
         except OSError:
             pass
 
+# Pre-flight: port 8939 must be free BEFORE we spawn. A zombie server from a
+# leaked prior run satisfies the TCP readiness probe below while our own server
+# dies on bind — the harness then drives the ZOMBIE (stale code!) and produces
+# nonsense results (observed 2026-12-18: exactly this masked a run). Fail fast
+# and name the holder rather than cascade.
+import socket as _sock
+
+def _port_holders(port: int) -> list[int]:
+    holders = []
+    try:
+        with open("/proc/net/tcp") as f:
+            lines = f.readlines()[1:]
+        hexport = f"{port:04X}"
+        inodes = {l.split()[9] for l in lines if l.split()[1].endswith(":" + hexport) and l.split()[3] == "0A"}
+        if inodes:
+            for pid in filter(str.isdigit, os.listdir("/proc")):
+                fd_dir = f"/proc/{pid}/fd"
+                try:
+                    for fd in os.listdir(fd_dir):
+                        try:
+                            if os.readlink(f"{fd_dir}/{fd}").startswith("socket:[") and os.readlink(f"{fd_dir}/{fd}")[8:-1] in inodes:
+                                holders.append(int(pid))
+                                break
+                        except OSError:
+                            pass
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return holders
+
+_holders = _port_holders(8939)
+if _holders:
+    # leaked prior harness servers are the only realistic occupants — kill
+    # them explicitly by pid (never pkill -f: the pattern matches the invoking
+    # shell's own command line and self-kills)
+    for _pid in _holders:
+        try:
+            with open(f"/proc/{_pid}/cmdline") as _f:
+                _cmd = _f.read().replace("\0", " ").strip()
+        except OSError:
+            _cmd = ""
+        if "server.py" in _cmd:
+            print(f"harness pre-flight: killing zombie server pid {_pid} holding port 8939")
+            try:
+                os.kill(_pid, signal.SIGTERM)
+            except OSError:
+                pass
+    time.sleep(1.5)
+    _still = _port_holders(8939)
+    if _still:
+        print(f"HARNESS ERROR: port 8939 still held by pids {_still} — kill them and rerun")
+        sys.exit(1)
+
 proc = subprocess.Popen(
     [sys.executable, "server.py"],
     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -69,8 +123,8 @@ proc = subprocess.Popen(
 # readiness poll instead of a fixed sleep — boot time varies with load and a
 # fixed 4s either wastes time or races the bind (observed: intermittent
 # ConnectError harness failures that mask real signal / open spurious issues
-# in the scheduled action)
-import socket as _sock
+# in the scheduled action). ALSO: our own process must be the one answering —
+# if it died while the port accepts, a zombie is serving stale code.
 _ready = False
 for _ in range(60):
     if proc.poll() is not None:
@@ -82,6 +136,9 @@ for _ in range(60):
         break
     except OSError:
         time.sleep(0.5)
+if _ready and proc.poll() is not None:
+    print("HARNESS ERROR: port 8939 answers but our server process died — a zombie server is occupying the port; kill it and rerun")
+    sys.exit(1)
 if not _ready:
     print("HARNESS ERROR: server did not start accepting connections within 30s")
     try:
