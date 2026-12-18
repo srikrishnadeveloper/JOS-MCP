@@ -107,6 +107,57 @@ def _github_api_error(method: str, path: str, response: httpx.Response) -> GitHu
     return GitHubWriteError(base)
 
 
+class _ReentrantAsyncLock:
+    """asyncio.Lock that the owning task may re-acquire.
+
+    Write operations nest: move_page forwards into rename_page, atomic retries
+    recurse into the same operation. A plain lock would deadlock those paths;
+    this one tracks the owning task and lets it pass through.
+    """
+
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self._owner: asyncio.Task | None = None
+        self._depth = 0
+
+    async def acquire(self) -> None:
+        task = asyncio.current_task()
+        if self._owner is task:
+            self._depth += 1
+            return
+        await self._lock.acquire()
+        self._owner = task
+        self._depth = 1
+
+    def release(self) -> None:
+        task = asyncio.current_task()
+        if self._owner is not task:
+            raise RuntimeError("write lock released by non-owner")
+        self._depth -= 1
+        if self._depth == 0:
+            self._owner = None
+            self._lock.release()
+
+    async def __aenter__(self):
+        await self.acquire()
+        return self
+
+    async def __aexit__(self, *exc):
+        self.release()
+
+
+def _serialized(method):
+    """Serialize writer mutations per event loop — see GitHubWriter._write_lock."""
+    import functools
+
+    @functools.wraps(method)
+    async def wrapper(self, *args, **kwargs):
+        async with self._write_lock():
+            return await method(self, *args, **kwargs)
+
+    return wrapper
+
+
 class GitHubWriter:
     """Async wrapper around GitHub Contents API for wiki file operations."""
 
@@ -123,6 +174,18 @@ class GitHubWriter:
         self.base = f"https://api.github.com/repos/{repo}"
         self._client: httpx.AsyncClient | None = None
         self._client_loop: asyncio.AbstractEventLoop | None = None
+        self._write_locks: dict[int, _ReentrantAsyncLock] = {}
+
+    def _write_lock(self) -> _ReentrantAsyncLock:
+        """One serialization point per event loop — concurrent write calls from
+        the same process otherwise interleave their read-modify-write sequences
+        and conflict with THEMSELVES (409s the user never caused). Cross-process
+        conflicts still surface normally; this only removes self-inflicted ones."""
+        loop = asyncio.get_running_loop()
+        key = id(loop)
+        if key not in self._write_locks:
+            self._write_locks[key] = _ReentrantAsyncLock()
+        return self._write_locks[key]
 
     async def _http_client(self) -> httpx.AsyncClient:
         """Reuse one client per writer/event loop so GitHub calls share TLS connections."""
@@ -155,6 +218,7 @@ class GitHubWriter:
         content = base64.b64decode(data["content"]).decode("utf-8")
         return content, data["sha"]
 
+    @_serialized
     async def put_file(
         self,
         path: str,
@@ -181,6 +245,7 @@ class GitHubWriter:
             raise _github_api_error("PUT", path, r)
         return r.json()
 
+    @_serialized
     async def delete_file(self, path: str, message: str, sha: str) -> dict:
         """Remove a file. GitHub requires the current SHA to prevent accidental overwrites."""
         client = await self._http_client()
@@ -200,6 +265,7 @@ class GitHubWriter:
     # LEARN: Paths always look like wiki/people/jordan-friend.md (repo-relative).
     # -------------------------------------------------------------------
 
+    @_serialized
     async def create_wiki_page(
         self,
         folder: str,
@@ -231,6 +297,7 @@ class GitHubWriter:
         display = f"{folder}/{name}" if folder and folder != "root" else name
         return await self.put_file(path, full, f"chatgpt: create {display}")
 
+    @_serialized
     async def update_wiki_page(
         self,
         rel_path: str,
@@ -262,6 +329,7 @@ class GitHubWriter:
             msg += f" — {reason[:120]}"
         return await self.put_file(rel_path, new_content, msg, sha=sha)
 
+    @_serialized
     async def append_to_wiki_page(
         self,
         rel_path: str,
@@ -323,6 +391,7 @@ class GitHubWriter:
                     continue
                 raise
 
+    @_serialized
     async def replace_section_in_wiki_page(
         self,
         rel_path: str,
@@ -346,6 +415,7 @@ class GitHubWriter:
         msg = f"chatgpt: replace section '{heading[:50]}' in {rel_path}"
         return await self.put_file(rel_path, new_content, msg, sha=sha)
 
+    @_serialized
     async def delete_wiki_page(self, rel_path: str, reason: str) -> dict:
         existing = await self.get_file(rel_path)
         if existing is None:
@@ -393,6 +463,7 @@ class GitHubWriter:
                 found.extend(await self._collect_files_recursive(item_path))
         return found
 
+    @_serialized
     async def create_wiki_folder(
         self,
         folder: str,
@@ -441,6 +512,7 @@ class GitHubWriter:
     # any step leaves the repo exactly as it was.
     # ------------------------------------------------------------------
 
+    @_serialized
     async def write_pages_atomic(
         self,
         ops: list[dict],
@@ -555,6 +627,7 @@ class GitHubWriter:
             raise _github_api_error("PATCH", f"git/refs/heads/{self.branch}", r)
         return {"commit": {"sha": commit_sha, "html_url": self.base.replace("api.github.com/repos", "github.com") + f"/commit/{commit_sha}"}, "operations": len(ops)}
 
+    @_serialized
     async def rename_wiki_folder_atomic(
         self,
         old_folder: str,
@@ -668,6 +741,7 @@ class GitHubWriter:
             raise _github_api_error("PATCH", f"git/refs/heads/{self.branch}", r)
         return moved
 
+    @_serialized
     async def rename_page_with_link_updates(
         self,
         old_path: str,
@@ -789,6 +863,7 @@ class GitHubWriter:
                 )
             raise _github_api_error("PATCH", f"git/refs/heads/{self.branch}", r)
 
+    @_serialized
     async def delete_wiki_folder_atomic(self, folder: str, reason: str, _attempt: int = 1) -> list[str]:
         """Delete every file under wiki/<folder>/ in ONE atomic commit.
 
