@@ -1401,13 +1401,38 @@ def _replace_section_body(current: str, heading: str, new_body: str) -> str | No
 _writer: GitHubWriter | None = None
 
 
+def _resolve_default_branch(token: str, repo: str, fallback: str) -> str:
+    """Ask GitHub for the repo's default branch instead of guessing.
+
+    Guessing is a silent-fork bug: this writer long defaulted to "main" while
+    the real vault lives on "master" — writes landed on a stale branch with
+    success responses while readers (and hydration, which resolves the default
+    branch correctly) never saw them. Verified live: alias-sweep commits
+    invisible on master. Any resolution failure falls back rather than
+    blocking writes entirely.
+    """
+    try:
+        import urllib.request
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{repo}",
+            headers={"Authorization": f"Bearer {token}", "User-Agent": "wiki-brain-writer"},
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            import json as _json
+            return _json.loads(resp.read().decode())["default_branch"]
+    except Exception:
+        return fallback
+
+
 def get_writer() -> GitHubWriter:
     """Lazy-init GitHubWriter from GITHUB_TOKEN / GITHUB_REPO / GITHUB_BRANCH."""
     global _writer
     if _writer is None:
         token = os.environ.get("GITHUB_TOKEN", "").strip()
         repo = os.environ.get("GITHUB_REPO", "")
-        branch = os.environ.get("GITHUB_BRANCH", "main")
+        branch = os.environ.get("GITHUB_BRANCH", "").strip()
+        if not branch:
+            branch = _resolve_default_branch(token, repo, "main")
         if not token:
             raise GitHubWriteError(
                 "GITHUB_TOKEN not set — write tools disabled. "
