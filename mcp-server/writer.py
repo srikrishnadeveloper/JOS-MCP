@@ -244,10 +244,13 @@ class GitHubWriter:
         new_body = _body_without_frontmatter(new_content)
         if current_text.startswith("---"):
             updated_fm = _update_meta_on_write(current_text, new_body)
-            # Splice new body after frontmatter
-            parts = updated_fm.split("---", 2)
-            if len(parts) >= 3:
-                new_content = "---" + parts[1] + "---\n" + new_body.lstrip()
+            # Splice new body after frontmatter — structurally, never by splitting
+            # on '---' text: a yaml string value can contain that sequence.
+            fm_match = _FRONTMATTER_RE.match(updated_fm)
+            if fm_match:
+                new_content = updated_fm[:fm_match.end()] + new_body.lstrip()
+            else:
+                new_content = updated_fm + new_body.lstrip()
         validate_wiki_markup(new_content)
         _enforce_page_size(new_content)
         msg = f"chatgpt: update {rel_path}"
