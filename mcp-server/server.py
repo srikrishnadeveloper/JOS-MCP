@@ -143,6 +143,7 @@ class WikiEngine:
         self.name_map: dict[str, str] = {}                     # lowercase name/alias -> unique page key
         self.word_index: dict[str, set] = defaultdict(set)     # inverted index: word -> unique page keys
         self.stem_words: dict[str, set] = {}                   # per-page title/tag tokens (search boost)
+        self.backlinks: dict[str, set] = defaultdict(set)      # target page key -> keys of pages linking to it
         self._load()
 
     @staticmethod
@@ -182,6 +183,32 @@ class WikiEngine:
             self._index_file(f, wiki_root)
         import time as _time
         self._last_scan = _time.time()
+        self._rebuild_backlinks()
+
+    def _rebuild_backlinks(self) -> None:
+        """Invert every page's outgoing wikilinks into target -> sources.
+
+        Resolution mirrors read-time lookup (name_map, case-insensitive).
+        Unresolvable links are simply absent here — broken-link reporting is
+        wiki_health's job, not the backlink index's. Full rebuild is cheap at
+        personal-wiki scale and always correct, unlike incremental inversion
+        which must track every edge through renames and content edits.
+        """
+        backlinks: dict[str, set] = defaultdict(set)
+        for source_key, page in self.pages.items():
+            for target in page.wikilinks:
+                resolved = self._resolve_name(target)
+                if resolved and resolved != source_key:
+                    backlinks[resolved].add(source_key)
+        self.backlinks = backlinks
+
+    def _resolve_name(self, name: str) -> str | None:
+        """Resolve a wikilink target or page name to its unique internal key."""
+        key = name.lower().strip()
+        for variant in (key, key.replace(" ", "-"), key.replace("-", " ")):
+            if variant in self.name_map:
+                return self.name_map[variant]
+        return None
 
     def _index_file(self, f: Path, wiki_root: Path | None = None) -> None:
         """Index a single markdown file into pages + search indexes."""
@@ -300,6 +327,7 @@ class WikiEngine:
                     continue
         except OSError:
             pass
+        self._rebuild_backlinks()
 
     def _prune_deleted_pages(self) -> None:
         """Drop pages whose files were removed on disk (e.g. external git pull)."""
@@ -308,6 +336,7 @@ class WikiEngine:
             for p in to_prune:
                 log.info("Pruning deleted page from index: %s (path: %s)", p.stem, p.path)
                 self._deindex_key(self.key_for(p.folder, p.stem))
+            self._rebuild_backlinks()
 
     # --- Search ---
 
@@ -918,6 +947,55 @@ def read_page(name: str) -> dict[str, Any]:
         "aliases": list(page.aliases or []),
         "size_kb": round(page.size / 1024, 1),
         "summary": summary,
+    }
+
+
+@mcp_server.tool(
+    structured_output=True,
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+)
+def get_backlinks(name: str) -> dict[str, Any]:
+    """List every page that links TO the given page — the reverse of its wikilinks.
+
+    Backlinks answer "what depends on this page?" before renaming, deleting,
+    or restructuring, and surface context that forward links miss.
+
+    Args:
+        name: Page identifier — stem, title, or alias
+    """
+    engine = _get_engine()
+    engine._prune_deleted_pages()
+    engine._refresh_external_changes()
+    page = engine.get_page(name)
+    if not page:
+        return {"found": False, "query": name, "backlinks": [], "summary": f"Page `{name}` not found."}
+
+    target_key = engine.key_for(page.folder, page.stem)
+    source_keys = sorted(engine.backlinks.get(target_key, set()))
+    visible = []
+    private_count = 0
+    for key in source_keys:
+        source = engine.pages.get(key)
+        if source is None:
+            continue
+        if sanitize.is_private(source):
+            private_count += 1
+            continue
+        visible.append({"page": key, "title": source.title})
+
+    lines = [f"## Backlinks to `{page.stem}` — {len(visible)} page(s) link here", ""]
+    for v in visible:
+        lines.append(f"- [[{v['page']}]] — {v['title']}")
+    if private_count:
+        lines.append(f"- ({private_count} private page(s) hidden)")
+    if not visible and not private_count:
+        lines.append("Nothing links here yet — this page is an island.")
+    return {
+        "found": True,
+        "page": page.stem,
+        "backlinks": visible,
+        "private_count": private_count,
+        "summary": "\n".join(lines),
     }
 
 
@@ -1554,6 +1632,7 @@ def _refresh_page_in_engine(engine: WikiEngine, page: WikiPage, full_content: st
     page.tags = tags
     page.wikilinks = [m.group(1).strip() for m in _WIKILINK_RE.finditer(body)]
     _index_page_in_engine(engine, page)
+    engine._rebuild_backlinks()
 
 
 def _ensure_local_folder(folder: str) -> Path:

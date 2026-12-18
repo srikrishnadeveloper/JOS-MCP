@@ -666,6 +666,18 @@ Body text
     test("notion prompt is dry-run-first", "dry" in ns.lower())
 
 
+    print("\n27. Backlinks")
+    import server as srv_bl
+    r = srv_bl.get_backlinks("mongodb")
+    test("backlinks found for linked page", r["found"] and len(r["backlinks"]) >= 3)
+    keys = [b["page"] for b in r["backlinks"]]
+    test("known linker present", "projects/task-tracker" in keys)
+    test("missing page backlinks explicit", srv_bl.get_backlinks("no-such-page")["found"] is False)
+    engine_bl = srv_bl._get_engine()
+    test("no self-links in backlink index", all(k not in srcs for k, srcs in engine_bl.backlinks.items()))
+    test("backlink keys resolve to real pages", all(b["page"] in engine_bl.pages for b in r["backlinks"]))
+
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0
