@@ -355,7 +355,19 @@ class WikiEngine:
         self._rebuild_backlinks()
 
     def _prune_deleted_pages(self) -> None:
-        """Drop pages whose files were removed on disk (e.g. external git pull)."""
+        """Drop pages whose files were removed on disk (e.g. external git pull).
+
+        Throttled to the same 2s cadence as the external-change scan: existence
+        is a stat() per page, so unthrottled pruning made EVERY page resolution
+        cost O(wiki size) syscalls — 1.3ms per lookup at 500 pages, scaling
+        linearly downward. A deleted page lingering an extra 2s is the same
+        tolerance external edits already have.
+        """
+        import time as _time
+        now = _time.time()
+        if now - getattr(self, "_last_prune", 0) < 2:
+            return
+        self._last_prune = now
         to_prune = [p for p in self.pages.values() if not p.path.exists()]
         if to_prune:
             for p in to_prune:
