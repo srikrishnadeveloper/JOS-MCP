@@ -14,10 +14,13 @@ Wiki Brain is an [MCP](https://modelcontextprotocol.io/) server that indexes you
 
 ## Features
 
-- Full-text search with title/tag boosting
-- Page read by name, title, or alias
-- Privacy redaction (`sanitize.py`) — passwords, tokens, IDs masked on output
-- Optional **GitHub-backed writes** for cloud deploy (Render)
+- **Relevance-ranked search** — IDF weighting (rare terms dominate), prefix expansion ("run" finds "running"), length-normalized phrase matching (big aggregate pages can't drown out focused ones), curated-alias boosting, recency tiebreaks. Results carry line numbers for jumping straight to the match
+- **Line-windowed reading** — `read_page` supports `offset`/`limit` pagination with exact `next_offset` resume hints, so even 400 KB pages are navigable in clean chunks
+- Page read by name, title, or alias — aliases also rank in search as curated synonyms
+- **Time travel** — `page_history`, `read_page_version`, `page_diff` expose the vault's git history through the tools
+- **Structure navigation** — backlinks, `list_tags`/`pages_by_tag`, `get_graph` export, `suggest_links` for unlinked mentions, `recent_changes` for session orientation
+- Privacy redaction (`sanitize.py`) — passwords, tokens, IDs masked on output; private pages excluded from listings and search
+- Optional **GitHub-backed writes** for cloud deploy (Render) — atomic renames rewrite inbound wikilinks in the same commit, delete protection blocks removing linked-to pages
 - Folder management (`create_folder`, `delete_folder`, `rename_folder`)
 
 ## Quick start (local)
