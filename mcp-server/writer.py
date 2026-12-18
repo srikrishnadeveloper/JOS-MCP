@@ -1062,6 +1062,10 @@ def _build_page(
 
     fm_lines.append(f"created_at: {now_iso}")
     fm_lines.append(f"updated_at: {now_iso}")
+    # Schema-convention date fields (CLAUDE.md: created/updated as YYYY-MM-DD)
+    # alongside the timestamps — reads and external tooling key on the dates.
+    fm_lines.append(f"created: {now_iso[:10]}")
+    fm_lines.append(f"updated: {now_iso[:10]}")
 
     if meta:
         fm_lines.append(f"word_count: {meta['word_count']}")
