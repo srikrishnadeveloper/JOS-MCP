@@ -1426,6 +1426,64 @@ def get_graph(focus: str = "", depth: int = 2, max_nodes: int = 120) -> dict[str
     structured_output=True,
     annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
 )
+def open_questions(limit: int = 30) -> dict[str, Any]:
+    """List every unresolved uncertainty marker in the wiki.
+
+    The schema convention flags uncertainty with `> [!question]` and
+    contradictions with `> [!contradiction]` — but without enumeration they
+    were write-only: nobody could review what's open. This is the
+    uncertainty-review surface.
+
+    Args:
+        limit: maximum markers returned (1..100)
+    """
+    limit = max(1, min(100, limit))
+    engine = _get_engine()
+    engine._prune_deleted_pages()
+    engine._refresh_external_changes()
+
+    markers = []
+    for stem, page in engine.pages.items():
+        if sanitize.is_private(page):
+            continue
+        lines = page.body.splitlines()
+        for idx, line in enumerate(lines):
+            low = line.strip().lower()
+            if low.startswith(">") and ("[!question]" in low or "[!contradiction]" in low):
+                kind = "contradiction" if "[!contradiction]" in low else "question"
+                # the content is usually the following line(s) of the blockquote
+                content = ""
+                for follow in lines[idx + 1:idx + 4]:
+                    fs = follow.strip()
+                    if fs.startswith(">"):
+                        content = fs.lstrip("> ").strip()
+                        if content:
+                            break
+                    elif fs:
+                        break
+                markers.append({
+                    "page": stem,
+                    "kind": kind,
+                    "text": content[:200],
+                })
+                if len(markers) >= limit:
+                    break
+        if len(markers) >= limit:
+            break
+
+    qcount = sum(1 for m in markers if m["kind"] == "question")
+    ccount = len(markers) - qcount
+    summary = (
+        f"{len(markers)} open marker(s) — {qcount} questions, {ccount} contradictions."
+        if markers else "No open question or contradiction markers in the wiki."
+    )
+    return {"markers": markers, "questions": qcount, "contradictions": ccount, "summary": summary}
+
+
+@mcp_server.tool(
+    structured_output=True,
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+)
 def suggest_links(name: str, limit: int = 10) -> dict[str, Any]:
     """Find pages this page mentions in prose but never wikilinks.
 
