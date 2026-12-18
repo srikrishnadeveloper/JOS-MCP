@@ -111,6 +111,8 @@ async def run():
                 ("page_history", {"name": "probe-secret"}),
                 ("read_page_version", {"name": "probe-secret", "sha": "abc123"}),
                 ("page_diff", {"name": "probe-secret", "sha": "abc123"}),
+                ("grep_wiki", {"pattern": "secretmarker"}),
+                ("grep_wiki", {"pattern": "probe-secret"}),
             ]:
                 t, r = await call(tool, args)
                 # Vacuous-pass guard: an unregistered/broken tool errors out, and
@@ -123,7 +125,14 @@ async def run():
                 # case-insensitive check on the distinctive substring: matches the
                 # uppercase content marker but NOT the lowercase query echo —
                 # a naive 'xyzzy' check false-positives on "No results for 'xyzzy'"
-                if "secretmarker" in t.lower():
+                # grep_wiki echoes the query pattern in its own response header —
+                # the leak detector must use content-only tokens ("bank account"
+                # appears ONLY in the secret pages, never in any query).
+                if "bank account" in t.lower() or "xyzzysecretmarker2" in t.lower():
+                    leak_free = False
+                    leak_detail = f"{tool} leaked marker content"
+                    break
+                if tool != "grep_wiki" and "secretmarker" in t.lower():
                     leak_free = False
                     leak_detail = f"{tool} leaked marker content"
                     break
@@ -132,7 +141,7 @@ async def run():
                     leak_detail = f"{tool} leaked the page NAME"
                 if leak_detail:
                     break
-            check("privacy boundary holds over the wire (18 probe vectors)", leak_free, leak_detail)
+            check("privacy boundary holds over the wire (20 probe vectors)", leak_free, leak_detail)
             t, _ = await call("suggest_links", {"name": "profile"})
             check("suggest_links works", len(t) > 10)
             t, _ = await call("get_graph", {"focus": "profile"})
