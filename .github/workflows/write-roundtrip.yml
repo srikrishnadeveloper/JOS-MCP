@@ -63,6 +63,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          gh label create roundtrip-failure --repo "${{ github.repository }}" --description "Write round-trip verification failing" --color B60205 --force 2>/dev/null || true
           EXISTING=$(gh issue list --repo "${{ github.repository }}" --label roundtrip-failure --state open --json number --jq 'length' 2>/dev/null || echo 0)
           if [ "$EXISTING" = "0" ]; then
             gh issue create --repo "${{ github.repository }}" \
