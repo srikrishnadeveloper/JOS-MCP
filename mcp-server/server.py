@@ -750,8 +750,7 @@ class WikiEngine:
         # synonyms ("college" for the academics overview) — the strongest
         # vocabulary signal in the wiki, and the fix for queries whose natural
         # phrasing never appears verbatim in the target page's body.
-        for stem in list(scores.keys()):
-            page = self.pages.get(stem)
+        for stem, page in self.pages.items():
             if not page or not page.aliases:
                 continue
             alias_words: set[str] = set()

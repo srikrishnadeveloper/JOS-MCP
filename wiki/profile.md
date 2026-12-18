@@ -1,6 +1,6 @@
 ---
 title: Profile
-aliases: [Overview]
+aliases: [Overview, Zephyrine]
 tags: [personal, identity, demo]
 created: 2026-06-08
 updated: 2026-06-08

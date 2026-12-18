@@ -89,6 +89,20 @@ def main():
             f"got {page.stem if page else 'None'}",
         )
 
+
+    # Structural pin: a query matching ONLY a curated alias — the word appears in
+    # no page body anywhere — must still surface the aliased page. Aliases are
+    # entry points, not just amplifiers (regression: the boost loop used to
+    # iterate only existing candidates, so alias-only vocabulary returned EMPTY).
+    zeph = engine.search("zephyrine", limit=3)
+    test("alias-only query seeds its page (zephyrine -> profile)",
+         zeph and zeph[0]["page"].endswith("profile"),
+         f"got {[x['page'] for x in zeph]}")
+    # negative control: the word must not be present in any indexed body,
+    # otherwise the pin is vacuous.
+    test("zephyrine absent from word_index (non-vacuous pin)",
+         "zephyrine" not in engine.word_index)
+
     print("\n4. Search")
     for query, expect in [
         ("task tracker", "task-tracker"),
