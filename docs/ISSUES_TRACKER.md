@@ -541,7 +541,7 @@ Suite: 201/201 main, 62/62 notion, 15/15 health.
 |--------|
 | Invalid bytes in markdown become U+FFFD silently — may corrupt search/index without warning. |
 
-### INFO-011 — `_test_cloud.py` uses protocol `2024-11-05`
+### INFO-011 — `_test_cloud.py` uses protocol `2024-11-05` [VERIFIED FIXED 2026-12-18 — both scripts now use 2025-11-25, aligned and current]
 
 | Detail |
 |--------|
