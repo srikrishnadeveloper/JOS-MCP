@@ -1706,10 +1706,6 @@ def pages_by_tag(tag: str, limit: int = 30) -> dict[str, Any]:
     return {"pages": rows, "tag": wanted, "total": total, "summary": summary}
 
 
-@mcp_server.tool(
-    structured_output=True,
-    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
-)
 @mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
 async def page_history(name: str, limit: int = 10) -> str:
     """Show the git commit history of a wiki page — when it changed and why.
@@ -1786,6 +1782,10 @@ async def read_page_version(name: str, sha: str) -> str:
     return _truncate(f"# {page.title} @ {sha[:10]}\n\n{redacted}", max_chars=MAX_RESPONSE_CHARS)
 
 
+@mcp_server.tool(
+    structured_output=True,
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+)
 def recent_changes(days: int = 7, limit: int = 20) -> dict[str, Any]:
     """List wiki pages modified within the last N days, newest first.
 

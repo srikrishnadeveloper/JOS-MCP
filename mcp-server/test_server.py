@@ -1296,6 +1296,20 @@ Body text
         _pi, _ci = _tb.find("is_private"), _tb.find("_require_writer")
         test(f"{_tn} privacy gate precedes creds check", 0 < _pi < _ci, "ordering regression — vacuous privacy")
 
+    # 55. Tool-registry completeness: inserting code between a decorator and its
+    #     function silently unregisters the tool — and error responses made the
+    #     wire privacy probes pass VACUOUSLY, so the regression shipped. Only a
+    #     registration-level check catches decorator-eating. (2026-12-18 incident)
+    import asyncio as _a55
+    _registered = sorted(t.name for t in _a55.run(srv.mcp_server.list_tools()))
+    _expected = ["search", "fetch", "read_page", "read_pages", "list_pages", "recent_changes",
+                 "page_history", "read_page_version", "get_backlinks", "suggest_links",
+                 "create_page", "update_page", "append_to_page", "remove_lines", "delete_page"]
+    _missing = [t for t in _expected if t not in _registered]
+    test("tool registry complete — no decorator-eaten tools", not _missing, f"missing: {_missing}")
+    _dupes = [t for t in set(_registered) if _registered.count(t) > 1]
+    test("no double-registered tools", not _dupes, f"dupes: {_dupes}")
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0
