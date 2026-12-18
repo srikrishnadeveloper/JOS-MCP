@@ -18,7 +18,7 @@ HOW IT RUNS:
   Local:  python server.py  →  stdio  →  Cursor spawns this as a subprocess
   Cloud:  Docker on Render  →  HTTP   →  ChatGPT calls https://you.onrender.com/mcp
 
-TOOLS: 19 read · 13 write · 3 notion-sync · 1 fetch · 2 resources — see README.md
+TOOLS: 19 read · 14 write · 3 notion-sync · 1 fetch · 2 resources — see README.md
   ChatGPT connectors use the `search` + `fetch` pair (OpenAI MCP schema);
   `search` returns {results:[{id,title,url}]} and `fetch` returns the full
   markdown of a page by id so ChatGPT can display and cite it.
@@ -1243,7 +1243,7 @@ mcp_server = FastMCP(
         "empty directory (optional index page), create_page for new documents, "
         "update_page to replace content, append_to_page to add sections, "
         "delete_page / delete_folder to remove, rename_page / rename_folder / "
-        "move_page to reorganize, replace_section to rewrite one headed section "
+        "move_page to reorganize, replace_section to rewrite one headed section, edit_lines to swap an exact block in place (table rows, single sentences) "
         "in place, remove_lines to delete an exact block, write_pages to apply "
         "many create/update/delete operations in ONE atomic commit — prefer it "
         "for ingests and reorganizations that touch several pages. "
@@ -3556,6 +3556,55 @@ async def replace_section(name: str, heading: str, content: str) -> str:
     notion_note = await _maybe_notion_push(rel_path)
     link_warning = _broken_links_warning(engine, content)
     return f"Replaced section '{heading}' in {rel_path}\n{commit_url}{notion_note}{link_warning}"
+
+
+@mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=True))
+async def edit_lines(name: str, block: str, replacement: str) -> str:
+    """Replace an exact block of lines with new content, in place.
+
+    The granular edit verb — use it for changing a table row, fixing one stale
+    sentence, or updating a list item WITHOUT rewriting the whole page. The
+    block must match verbatim (line-exact). Fails closed with no changes when
+    absent; refuses ambiguity when the block appears multiple times — include
+    surrounding lines to disambiguate. Prefer this over update_page for small
+    edits: full replacement risks losing content you haven't read.
+
+    Args:
+        name:        page stem or alias.
+        block:       the exact lines to replace, verbatim.
+        replacement: the new lines to put in their place.
+    """
+    if get_writer is None:
+        return "Error: write tools not available."
+    try:
+        writer = get_writer()
+    except GitHubWriteError as e:
+        return f"Error: {e}"
+    if not block or not block.strip():
+        return "Error: empty block — nothing to edit."
+    engine = _get_engine()
+    page = engine.get_page(name)
+    if not page:
+        return f"Page not found: {name}"
+    rel_path = _rel_path_for(page)
+    try:
+        result = await writer.edit_in_wiki_page(rel_path, block, replacement)
+    except GitHubWriteError as e:
+        return f"Error: {e}"
+    written = result.get("written_content")
+    if written is not None:
+        refreshed = (written, None)
+    else:
+        try:
+            refreshed = await writer.get_file(rel_path)
+        except Exception:
+            refreshed = None
+    if refreshed:
+        full_content, _ = refreshed
+        _refresh_page_in_engine(engine, page, full_content)
+        _write_local_copy(page.folder, page.stem, full_content)
+    commit_url = result.get("commit", {}).get("html_url", "")
+    return f"Edited {len(block.strip().splitlines())} line(s) in {rel_path}" + "\n" + commit_url
 
 
 @mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))

@@ -554,6 +554,61 @@ class GitHubWriter:
         return await self.put_file(rel_path, new_content, f"chatgpt: remove lines from {rel_path}", sha=sha)
 
     @_serialized
+    async def edit_in_wiki_page(self, rel_path: str, block: str, replacement: str) -> dict:
+        """Replace an exact line-bounded block with new content, in place — the
+        filesystem reference server's edit_file for this vault.
+
+        Without this, changing one table row or one stale sentence meant either
+        a full-page rewrite (token-expensive, conflict-prone, content-loss risk)
+        or remove+append (which relocates content to the end — wrong for tables
+        and middle-of-page edits). Same matching discipline as remove: verbatim
+        line-exact, fails closed when absent, refuses verbatim ambiguity.
+        """
+        _check_repo_path(rel_path)
+        stripped = block.strip()
+        if not stripped:
+            raise GitHubWriteError("Empty block — nothing to edit.")
+        existing = await self.get_file(rel_path)
+        if existing is None:
+            raise GitHubWriteError(f"Page not found on GitHub: {rel_path}")
+        current, sha = existing
+
+        lines = current.split("\n")
+        block_lines = stripped.split("\n")
+        n = len(block_lines)
+        hits = []
+        for i in range(0, len(lines) - n + 1):
+            if lines[i:i + n] == block_lines:
+                hits.append(i)
+        if not hits:
+            raise GitHubWriteError(
+                "Block not found verbatim in the page (line-exact matching) — nothing edited. "
+                "Re-read the page for the current wording."
+            )
+        if len(hits) > 1:
+            raise GitHubWriteError(
+                f"Block appears {len(hits)} times verbatim — refusing to guess. "
+                "Include surrounding lines to disambiguate."
+            )
+
+        start = hits[0]
+        replacement_lines = replacement.strip().split("\n") if replacement.strip() else []
+        new_lines = lines[:start] + replacement_lines + lines[start + n:]
+        new_content = "\n".join(new_lines)
+
+        if new_content.startswith("---"):
+            body = _body_without_frontmatter(new_content)
+            updated_fm = _update_meta_on_write(new_content, body)
+            fm_match = _FRONTMATTER_RE.match(updated_fm)
+            if fm_match:
+                new_content = updated_fm[:fm_match.end()] + body.lstrip()
+            else:
+                new_content = updated_fm + body.lstrip()
+        validate_wiki_markup(new_content)
+        _enforce_page_size(new_content)
+        return await self.put_file(rel_path, new_content, f"chatgpt: edit lines in {rel_path}", sha=sha)
+
+    @_serialized
     async def delete_wiki_page(self, rel_path: str, reason: str) -> dict:
         _check_repo_path(rel_path)
         existing = await self.get_file(rel_path)
