@@ -1130,7 +1130,10 @@ def search(query: str) -> dict[str, Any]:
     if len(query) > 2048:
         return {"results": [], "error": "query too long (max 2048 characters)"}
     engine = _get_engine()
-    raw = engine.search(query)
+    # Internal cap 25 (not the engine default 10): the connector contract fixes
+    # the query-only signature, but nothing constrains how many results we
+    # return — broad queries in a large vault truncate invisibly at 10.
+    raw = engine.search(query, limit=25)
 
     results: list[dict[str, Any]] = []
     for r in raw:
