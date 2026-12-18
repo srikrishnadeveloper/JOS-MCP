@@ -45,7 +45,7 @@ chmod +x scripts/*.sh   # first time only
 
 Or manually: `pip install -r mcp-server/requirements.txt` then `python mcp-server/test_server.py`.
 
-`test_server.py` is the main CI-style check (111 assertions against the demo wiki); `test_wiki_health.py` covers the standalone wiki health checker.
+`test_server.py` is the main CI-style check (194 assertions against the demo wiki); `test_wiki_health.py` covers the standalone wiki health checker.
 
 ### Running the MCP server
 

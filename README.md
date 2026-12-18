@@ -148,12 +148,23 @@ python mcp-server/test_server.py
 | `search` | `create_folder` |
 | `fetch` | `create_page` |
 | `read_page` | `update_page` |
-| `get_status` | `append_to_page` |
-| `list_pages` | `delete_page` |
-| `list_folders` | `delete_folder` |
-| `get_people` | `rename_page` |
-| `get_stats` | `rename_folder` |
-| | `move_page` |
+| `read_pages` (batch) | `append_to_page` |
+| `get_backlinks` | `replace_section` |
+| `get_status` | `delete_page` |
+| `list_pages` | `delete_folder` |
+| `list_folders` | `rename_page` |
+| `get_people` | `rename_folder` |
+| `get_stats` | `move_page` |
+| `wiki_health_check` | |
+
+Resources: `wiki://index`, `wiki://status`, and `wiki://page/{name}` — any page
+addressable as a first-class MCP resource. Prompts: schema-conformant page
+creation, source ingest, maintenance, citation-grounded QA, Notion sync.
+
+Write integrity: folder renames/deletes and page renames are **atomic** (one
+commit — a failure mid-way never leaves the wiki split). Renaming a page
+rewrites inbound `[[wikilinks]]` in the same commit; deleting a linked page
+requires `force`. Empty or drastically shrinking writes are refused.
 
 `search` + `fetch` are the [OpenAI MCP connector pair](docs/CHATGPT.md): ChatGPT
 calls `search(query)` to find pages, then `fetch(id)` to read a page's full

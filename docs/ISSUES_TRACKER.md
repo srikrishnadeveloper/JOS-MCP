@@ -3,7 +3,7 @@
 **Audit date:** 2026-06-08  
 **Re-audit (pass 2):** 2026-06-08 — full tree rescan (39 files; widgets/images confirmed removed)  
 **Scope:** Every file under `opensource/` — security, bugs, docs drift, dead code, ops gaps  
-**Test baseline:** `python mcp-server/test_server.py` → **111/111 passed**; `python mcp-server/test_notion_sync.py` → **48/48 passed**
+**Test baseline:** `python mcp-server/test_server.py` → **194/194 passed**; `python mcp-server/test_notion_sync.py` → **58/58 passed**; `python mcp-server/test_wiki_health.py` → **15/15 passed**
 
 Use this file to track fixes before a public release. Severity: **CRITICAL** → **INFO**.
 
