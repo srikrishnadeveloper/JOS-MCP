@@ -3651,6 +3651,7 @@ async def rename_page(
         wikilinks=wikilinks,
     )
     _index_page_in_engine(engine, new_page)
+    engine._rebuild_backlinks()  # edges move with the rename — stale keys break get_backlinks/delete-protection until restart
 
     # Local sync
     _write_local_copy(dst_folder, dst_name, content)

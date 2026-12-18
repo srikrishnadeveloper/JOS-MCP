@@ -155,6 +155,12 @@ async def run():
                 renamed_rel = f"probe-rt/{probe_stem}-renamed"
                 t = await read_until(f"probe-rt/{probe_stem}-sibling", f"[[{probe_stem}-renamed]]")
                 check("inbound wikilink rewritten atomically", f"[[{probe_stem}-renamed]]" in t, t[:140])
+                # backlink graph must follow the rename — without the rebuild,
+                # edges keep pointing at the pre-rename key and get_backlinks
+                # on the NEW name is empty (vacuous if checked after rename-back).
+                t, _ = await call("get_backlinks", {"name": renamed_rel})
+                check("backlinks survive rename", "sibling" in t.lower(), t[:130])
+
                 # rename back so the rest of the lifecycle is unchanged
                 await call("rename_page", {"name": renamed_rel, "new_name": probe_stem})
                 await asyncio.sleep(2)
