@@ -247,16 +247,17 @@ WIKI_DIR = _hydrated if _hydrated is not None else Path(os.environ.get(
 ))
 if _hydrated is not None:
     _WIKI_SOURCE = "hydrated"
-elif os.environ.get("WIKI_BRAIN_DIR"):
-    _WIKI_SOURCE = "custom"
 elif _demo_fingerprint(WIKI_DIR):
-    # The state that silently wasteed a production deployment for weeks:
-    # serving fictional content indistinguishable from real serving.
+    # Content is content: the fingerprint must win over env-var inference —
+    # render.yaml sets WIKI_BRAIN_DIR=/app/wiki pointing AT the baked demo,
+    # so checking the env var first reported "custom" for fictional content.
     _WIKI_SOURCE = "demo"
     logging.getLogger("wiki-brain").warning(
         "[wiki] serving the DEMO vault (fictional Alex Dev) — set WIKI_HYDRATE=1 "
         "with GITHUB_TOKEN+GITHUB_REPO to serve the real vault, or WIKI_BRAIN_DIR for a local one"
     )
+elif os.environ.get("WIKI_BRAIN_DIR"):
+    _WIKI_SOURCE = "custom"
 
 # Keep LLM responses bounded — full pages can be fetched in chunks via search.
 MAX_RESPONSE_CHARS = 12_000

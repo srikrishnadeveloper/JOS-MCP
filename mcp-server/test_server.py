@@ -1278,6 +1278,14 @@ Body text
     finally:
         _sh.rmtree(_tw, ignore_errors=True)
 
+    # 53. Demo fingerprint must defeat env-var inference: render.yaml sets
+    #     WIKI_BRAIN_DIR=/app/wiki pointing AT the baked demo — checking the env
+    #     var first reported "custom" for fictional content in production.
+    test("demo fingerprint detects the shipped demo wiki",
+         srv._demo_fingerprint(WIKI_DIR), "fingerprint broken — production blindness regression")
+    test("demo fingerprint does not false-positive on arbitrary dirs",
+         not srv._demo_fingerprint(Path("/tmp")), "overly broad fingerprint")
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0
