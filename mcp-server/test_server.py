@@ -405,43 +405,64 @@ Body text
     test("update_page refreshes body from GitHub", updated_engine.get_page("task-tracker").body == "replacement zebraunicorn body")
     test("update_page refreshes search index", "projects/task-tracker" in updated_engine.word_index.get("zebraunicorn", set()))
 
-    print("\n17. Rename rollback behavior")
+    print("\n17. Atomic rename with link preservation")
     class RenameWriter:
-        def __init__(self):
-            self.deleted = []
+        def __init__(self, fail=False):
+            self.fail = fail
+            self.calls = []
 
         async def get_file(self, path):
             if path.endswith("/renamed-task.md"):
                 return None
+            if path.endswith("/jordan-friend.md"):
+                return ("# Jordan\nFriend. See [[task-tracker]] and [[task-tracker|the tracker]].", "linker-sha")
             return ("# Task Tracker\nbody", "old-sha")
 
-        async def put_file(self, path, content, message, sha=None):
-            return {"content": {"sha": "new-sha"}}
-
-        async def delete_file(self, path, message, sha):
-            self.deleted.append(path)
-            if path.endswith("/task-tracker.md"):
-                raise writer_mod.GitHubWriteError("delete failed")
-            return {}
+        async def rename_page_with_link_updates(self, old_path, new_path, link_rewrites, reason=""):
+            self.calls.append((old_path, new_path, dict(link_rewrites)))
+            if self.fail:
+                raise writer_mod.GitHubWriteError("simulated atomic failure")
+            return None
 
     old_engine = srv._engine
     old_get_writer = srv.get_writer
     old_write_local_copy = srv._write_local_copy
     old_delete_local_copy = srv._delete_local_copy
+    srv._write_local_copy = lambda folder, stem, content: None
+    srv._delete_local_copy = lambda folder, stem: None
+
+    # happy path — jordan-friend links to task-tracker in the demo wiki
     rename_writer = RenameWriter()
     srv._engine = WikiEngine(WIKI_DIR)
     srv.get_writer = lambda: rename_writer
-    srv._write_local_copy = lambda folder, stem, content: None
-    srv._delete_local_copy = lambda folder, stem: None
     try:
         rename_result = asyncio.run(srv.rename_page("task-tracker", new_name="renamed-task"))
     finally:
         srv._engine = old_engine
         srv.get_writer = old_get_writer
+    test("rename succeeds atomically", rename_result.startswith("Renamed "), rename_result)
+    if rename_writer.calls:
+        _old_p, _new_p, rewrites = rename_writer.calls[0]
+        test("linker content rewritten in the same commit",
+             any("[[renamed-task]]" in c for c in rewrites.values()), repr(rewrites))
+        test("alias suffix preserved in rewrite",
+             any("[[renamed-task|the tracker]]" in c for c in rewrites.values()), repr(rewrites))
+    else:
+        test("linker content rewritten in the same commit", False, "no atomic call captured")
+        test("alias suffix preserved in rewrite", False, "no atomic call captured")
+
+    # failure path — nothing mutates, error says so
+    failing_writer = RenameWriter(fail=True)
+    srv._engine = WikiEngine(WIKI_DIR)
+    srv.get_writer = lambda: failing_writer
+    try:
+        fail_result = asyncio.run(srv.rename_page("task-tracker", new_name="renamed-task"))
+    finally:
+        srv._engine = old_engine
+        srv.get_writer = old_get_writer
         srv._write_local_copy = old_write_local_copy
         srv._delete_local_copy = old_delete_local_copy
-    test("rename reports rollback after delete failure", "rolled back" in rename_result, rename_result)
-    test("rename rollback deletes destination", "wiki/projects/renamed-task.md" in rename_writer.deleted, repr(rename_writer.deleted))
+    test("failed rename reports zero mutation", "nothing was mutated" in fail_result, fail_result)
 
     print("\n18. GitHub error sanitization")
     response = writer_mod.httpx.Response(500, text="sensitive upstream detail")

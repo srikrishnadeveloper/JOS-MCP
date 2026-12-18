@@ -459,6 +459,117 @@ class GitHubWriter:
             raise _github_api_error("PATCH", f"git/refs/heads/{self.branch}", r)
         return moved
 
+    async def rename_page_with_link_updates(
+        self,
+        old_path: str,
+        new_path: str,
+        link_rewrites: dict[str, str],
+        reason: str = "",
+    ) -> None:
+        """Rename one page and rewrite inbound links in other pages — ONE atomic commit.
+
+        old_path/new_path: repo-relative (wiki/folder/stem.md). link_rewrites maps
+        repo-relative paths of linking pages to their fully rewritten content.
+        A contents-API sequence would leave either the rename done with links
+        broken, or links updated pointing at a not-yet-renamed page, if any
+        call failed mid-sequence — here the ref only advances when the tree
+        already contains the move AND every rewrite.
+        """
+        client = await self._http_client()
+
+        r = await client.get(f"{self.base}/commits/{self.branch}", headers=self.headers, timeout=20)
+        if r.status_code >= 400:
+            raise _github_api_error("GET", f"commits/{self.branch}", r)
+        tip = r.json()
+        tip_sha = tip["sha"]
+        tree_sha = tip["commit"]["tree"]["sha"]
+
+        r = await client.get(
+            f"{self.base}/git/trees/{tree_sha}",
+            params={"recursive": "1"},
+            headers=self.headers,
+            timeout=30,
+        )
+        if r.status_code >= 400:
+            raise _github_api_error("GET", f"git/trees/{tree_sha}", r)
+        tree_data = r.json()
+        if tree_data.get("truncated"):
+            raise GitHubWriteError("Repository tree too large for atomic rename (GitHub truncated the listing)")
+
+        entries = tree_data.get("tree", [])
+        by_path = {e.get("path"): e for e in entries if e.get("type") == "blob"}
+        source = by_path.get(old_path)
+        if source is None:
+            raise GitHubWriteError(f"Page not found in tree: {old_path}")
+        if new_path in by_path:
+            raise GitHubWriteError(f"Destination already exists: {new_path}")
+        missing = [p for p in link_rewrites if p not in by_path]
+        if missing:
+            raise GitHubWriteError(f"Linking page(s) missing from tree: {', '.join(missing)}")
+        if old_path in link_rewrites:
+            raise GitHubWriteError("Link rewrite targets the renamed page itself — rewrite under the new path")
+
+        # create blobs for rewritten linker content
+        tree_entries = []
+        for path, content in link_rewrites.items():
+            r = await client.post(
+                f"{self.base}/git/blobs",
+                json={"content": content, "encoding": "utf-8"},
+                headers=self.headers,
+                timeout=20,
+            )
+            if r.status_code >= 400:
+                raise _github_api_error("POST", "git/blobs", r)
+            tree_entries.append({
+                "path": path,
+                "mode": by_path[path].get("mode", "100644"),
+                "type": "blob",
+                "sha": r.json()["sha"],
+            })
+
+        # move: same blob sha at the new path + null-sha deletion of the old
+        tree_entries.append({
+            "path": new_path,
+            "mode": source.get("mode", "100644"),
+            "type": "blob",
+            "sha": source["sha"],
+        })
+        tree_entries.append({"path": old_path, "mode": source.get("mode", "100644"), "type": "blob", "sha": None})
+
+        r = await client.post(
+            f"{self.base}/git/trees",
+            json={"base_tree": tree_sha, "tree": tree_entries},
+            headers=self.headers,
+            timeout=30,
+        )
+        if r.status_code >= 400:
+            raise _github_api_error("POST", "git/trees", r)
+        new_tree_sha = r.json()["sha"]
+
+        msg = f"wiki: rename {old_path} -> {new_path}"
+        if link_rewrites:
+            msg += f" (+{len(link_rewrites)} link update(s))"
+        if reason:
+            msg += f" — {reason[:100]}"
+        r = await client.post(
+            f"{self.base}/git/commits",
+            json={"message": msg, "tree": new_tree_sha, "parents": [tip_sha]},
+            headers=self.headers,
+            timeout=20,
+        )
+        if r.status_code >= 400:
+            raise _github_api_error("POST", "git/commits", r)
+        new_commit_sha = r.json()["sha"]
+
+        r = await client.patch(
+            f"{self.base}/git/refs/heads/{self.branch}",
+            json={"sha": new_commit_sha},
+            headers=self.headers,
+            timeout=20,
+        )
+        if r.status_code >= 400:
+            raise _github_api_error("PATCH", f"git/refs/heads/{self.branch}", r)
+
     async def delete_wiki_folder_atomic(self, folder: str, reason: str) -> list[str]:
         """Delete every file under wiki/<folder>/ in ONE atomic commit.
 

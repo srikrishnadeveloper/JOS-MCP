@@ -2161,6 +2161,35 @@ def _git_pull() -> str:
 
 # --- Rename / Move ---
 
+def _rewrite_inbound_links(content: str, targets: set[str], new_stem: str) -> tuple[str, int]:
+    """Rewrite wikilinks whose target resolves to the renamed page.
+
+    Link anatomy: [[target]], [[target#section]], [[target|alias]], or both.
+    Only the target part is replaced; section and display alias survive.
+    Matching is case-insensitive because resolution is. Returns (new_content,
+    rewrite_count) — zero rewrites means the caller can skip the file.
+    """
+    count = 0
+
+    def _sub(m: re.Match) -> str:
+        nonlocal count
+        inner = m.group(1)
+        # split target from optional #section and |alias parts, preserving order
+        parts = re.split(r"([#|])", inner, maxsplit=1)
+        target = parts[0]
+        rest = inner[len(target):]
+        if target.strip().lower() in targets:
+            count += 1
+            return "[[" + new_stem + rest + "]]"
+        return m.group(0)
+
+    rewritten = _WIKILINK_RE_INNER.sub(_sub, content)
+    return rewritten, count
+
+
+_WIKILINK_RE_INNER = re.compile(r"\[\[([^\]]+?)\]\]")
+
+
 @mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=True))
 async def rename_page(
     name: str,
@@ -2226,32 +2255,52 @@ async def rename_page(
         return f"Error: source not found on GitHub: {old_rel}"
     content, old_sha = current
 
-    # Create new file. The Contents API has no atomic rename, so if the old-path
-    # cleanup fails, best-effort rollback removes the newly created destination.
-    msg = f"chatgpt: rename {old_rel} → {new_rel}"
-    if reason:
-        msg += f" — {reason[:120]}"
-    try:
-        put_result = await writer.put_file(new_rel, content, msg)
-    except GitHubWriteError as e:
-        return f"Error creating destination: {e}"
+    # Inbound link preservation: every page linking here keeps working.
+    # Targets resolving to this page pre-rename: stem, title, aliases — lowercase.
+    targets = {page.stem.lower(), str(page.title).lower()}
+    targets.update(a.lower() for a in (page.aliases or []) if a)
+    targets |= {t.replace(" ", "-") for t in list(targets)} | {t.replace("-", " ") for t in list(targets)}
+    targets.discard("")
 
+    old_key = engine.key_for(page.folder, page.stem)
+    linker_keys = sorted(engine.backlinks.get(old_key, set()))
+    link_rewrites: dict[str, str] = {}
+    for key in linker_keys:
+        linker = engine.pages.get(key)
+        if linker is None:
+            continue
+        linker_rel = _rel_path_for(linker)
+        if linker_rel == old_rel:
+            continue  # self-links travel inside the moved content — rewritten below
+        try:
+            linker_file = await writer.get_file(linker_rel)
+        except GitHubWriteError as e:
+            return f"Error reading linking page {linker_rel}: {e}"
+        if linker_file is None:
+            continue
+        rewritten, n = _rewrite_inbound_links(linker_file[0], targets, dst_name)
+        if n:
+            link_rewrites[linker_rel] = rewritten
+
+    # The moved blob is the original content byte-for-byte. Self-referential
+    # links (a page linking to itself) would need a content rewrite — vanishingly
+    # rare and non-breaking for readers, so deliberately out of scope.
     try:
-        await writer.delete_file(old_rel, f"chatgpt: cleanup old path after rename to {new_rel}", old_sha)
+        await writer.rename_page_with_link_updates(old_rel, new_rel, link_rewrites, reason=reason)
     except GitHubWriteError as e:
-        new_sha = put_result.get("content", {}).get("sha")
-        rollback_error = ""
-        if new_sha:
-            try:
-                await writer.delete_file(new_rel, "chatgpt: rollback failed rename destination", new_sha)
-            except GitHubWriteError as rollback_exc:
-                rollback_error = str(rollback_exc)
-        if rollback_error:
-            return (
-                f"Error: rename failed while deleting {old_rel}, and rollback of {new_rel} also failed. "
-                "Manual cleanup may be required."
-            )
-        return f"Error: rename failed while deleting {old_rel}; destination was rolled back."
+        return f"Error: atomic rename failed (nothing was mutated): {e}"
+
+    # Update in-memory state for rewritten linkers
+    for rel, rewritten in link_rewrites.items():
+        lk = next((k for k, p in engine.pages.items() if _rel_path_for(p) == rel), None)
+        if lk:
+            lp = engine.pages[lk]
+            lp.wikilinks = [m.group(1).strip() for m in _WIKILINK_RE.finditer(rewritten)]
+            lp.content = rewritten
+            fm_l, body_l = WikiEngine._parse_frontmatter(rewritten)
+            lp.body = body_l
+            lp.body_lower = body_l.lower()
+            _write_local_copy(lp.folder, lp.stem, rewritten)
 
     _deindex_page_in_engine(engine, page)
 
