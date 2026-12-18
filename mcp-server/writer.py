@@ -719,9 +719,21 @@ class GitHubWriter:
                 continue
             validate_wiki_markup(op["content"])
             _enforce_page_size(op["content"])
+            # Frontmatter parity with single-page writes: batch ops long committed
+            # the raw payload VERBATIM, so ingested pages carried no frontmatter at
+            # all while create_page-built pages are fm-rich — and in-memory state
+            # refreshed from the same bare payload (breaking any later metadata
+            # operation on those pages, caught by the write round-trip). Build fm
+            # for bare bodies; refresh metrics when a full document is supplied.
+            final_content = op["content"]
+            if final_content.startswith("---"):
+                final_content = _update_meta_on_write(final_content, _body_without_frontmatter(final_content))
+            else:
+                final_content = _build_page(final_content, None, None)
+            op["_final_content"] = final_content
             r = await client.post(
                 f"{self.base}/git/blobs",
-                json={"content": op["content"], "encoding": "utf-8"},
+                json={"content": final_content, "encoding": "utf-8"},
                 headers=self.headers,
                 timeout=20,
             )
@@ -765,7 +777,8 @@ class GitHubWriter:
             return await self.write_pages_atomic(ops, message=message, _attempt=_attempt + 1)
         if r.status_code >= 400:
             raise _github_api_error("PATCH", f"git/refs/heads/{self.branch}", r)
-        return {"commit": {"sha": commit_sha, "html_url": self.base.replace("api.github.com/repos", "github.com") + f"/commit/{commit_sha}"}, "operations": len(ops)}
+        written_contents = {op["path"]: op.get("_final_content") for op in ops if op["action"] != "delete"}
+        return {"commit": {"sha": commit_sha, "html_url": self.base.replace("api.github.com/repos", "github.com") + f"/commit/{commit_sha}"}, "operations": len(ops), "written_contents": written_contents}
 
     @_serialized
     async def rename_wiki_folder_atomic(

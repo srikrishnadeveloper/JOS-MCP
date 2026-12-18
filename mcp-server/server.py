@@ -3614,6 +3614,7 @@ async def write_pages(ops: list[dict], reason: str = "") -> str:
             except OSError:
                 pass
         else:
+            written = (result.get("written_contents") or {}).get(entry["path"])
             try:
                 key = engine.key_for(folder, stem)
                 page = engine.pages.get(key)
@@ -3624,13 +3625,16 @@ async def write_pages(ops: list[dict], reason: str = "") -> str:
                         content="", body="", size=0, frontmatter={},
                     )
                     engine.pages[key] = page
-                _refresh_page_in_engine(engine, page, entry["content"])
+                # Prefer the writer's final committed content (frontmatter built
+                # or refreshed) — the raw op payload is body-only and memory-first
+                # must reflect what was ACTUALLY committed, not what was requested.
+                _refresh_page_in_engine(engine, page, written or entry["content"])
             except Exception:
                 log.exception("[sync] batch refresh failed for %s", rel)
             try:
                 local = WIKI_DIR / rel[len("wiki/"):]
                 local.parent.mkdir(parents=True, exist_ok=True)
-                local.write_text(entry["content"], encoding="utf-8")
+                local.write_text(written or entry["content"], encoding="utf-8")
             except OSError:
                 pass
 

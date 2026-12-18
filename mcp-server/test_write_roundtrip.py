@@ -191,6 +191,18 @@ async def run():
                 await call("move_page", {"name": f"probe-rt/sub/{probe_stem}", "new_folder": "probe-rt", "reason": "roundtrip move back"})
                 await asyncio.sleep(2)
 
+                # 5e2. UPDATE_PAGE_META — frontmatter curation over the wire.
+                # Mid-lifecycle placement is deliberate: post-delete positions
+                # pass vacuously because error responses carry no markers.
+                t, _ = await call("update_page_meta", {"name": probe_rel, "add_tags": ["rt-meta-tag"], "add_aliases": ["rt meta alias"]})
+                check("update_page_meta over wire", "metadata updated" in t.lower(), t[:110])
+                t, _ = await call("read_page", {"name": probe_rel})
+                check("meta tag visible after write", "rt-meta-tag" in t, t[:110])
+                t, _ = await call("read_page", {"name": "rt meta alias"})
+                check("page resolvable by new alias", probe_stem in t, t[:110])
+                t, _ = await call("update_page_meta", {"name": probe_rel, "remove_tags": ["rt-meta-tag"]})
+                check("meta remove over wire", "metadata updated" in t.lower() or "no change" in t.lower(), t[:110])
+
                 # 5f. FOLDER lifecycle — create/rename/delete atomically.
                 # Honest skip when the fork doesn't implement folder tools —
                 # a vacuous pass here is exactly the trap this suite exists to kill.
