@@ -719,6 +719,13 @@ Body text
         test("force proceeds with warning", forced.startswith("Deleted") and "WARNING" in forced)
 
 
+    finally:
+        srv.get_writer = old_gw
+        srv._write_local_copy = old_wlc
+        srv._delete_local_copy = old_dlc
+        # reindex the deleted page back for later sections
+        srv._engine = WikiEngine(WIKI_DIR)
+
     print("\n29. Batch read_pages")
     import server as srv_batch
     rb = srv_batch.read_pages(["mongodb", "python", "no-such-page"])
@@ -730,12 +737,7 @@ Body text
     test("per-page truncation flagged", rt["pages"][0]["truncated"] is True)
     test("truncation points to full read", "read_page" in rt["pages"][0]["body"])
     test("empty batch is explicit", "No page names" in srv_batch.read_pages([])["summary"])
-    finally:
-        srv.get_writer = old_gw
-        srv._write_local_copy = old_wlc
-        srv._delete_local_copy = old_dlc
-        # reindex the deleted page back for later sections
-        srv._engine = WikiEngine(WIKI_DIR)
+
 
 
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
