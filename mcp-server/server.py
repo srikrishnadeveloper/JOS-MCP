@@ -2668,14 +2668,22 @@ async def notion_sync_push(all_pages: bool = True, dry_run: bool = False) -> str
 
 
 @mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=True))
-async def notion_sync_pull() -> str:
-    """Pull edits made in Notion back into the GitHub wiki (needs NOTION_TOKEN + GITHUB_TOKEN)."""
+async def notion_sync_pull(dry_run: bool = False) -> str:
+    """Pull edits made in Notion back into the GitHub wiki (needs NOTION_TOKEN + GITHUB_TOKEN).
+
+    Args:
+        dry_run: plan only — list what WOULD be pulled/created/conflicted
+                 without mutating the wiki. Always dry-run first.
+    """
     if NotionSync is None:
         return "Error: notion_sync module not available."
     try:
         sync = NotionSync()
-        lines = await sync.pull_all()
-        return "\n".join(lines) if lines else "Nothing to pull."
+        lines = await sync.pull_all(dry_run=dry_run)
+        if not lines:
+            return "Nothing to pull."
+        header = "DRY RUN — nothing was mutated:\n" if dry_run else ""
+        return header + "\n".join(lines)
     except NotionSyncError as e:
         return f"Error: {e}"
 

@@ -570,7 +570,7 @@ class NotionSync:
             return "both local wiki and Notion changed since the last sync"
         return "local wiki changed since the last sync"
 
-    async def pull_all(self) -> list[str]:
+    async def pull_all(self, dry_run: bool = False) -> list[str]:
         db_id = self.state.database_id
         if not db_id:
             raise NotionSyncError("NOTION_DATABASE_ID not set")
@@ -620,6 +620,11 @@ class NotionSync:
                 if conflict:
                     results.append(f"CONFLICT {rel}: {conflict}")
                     log.warning("Skipping Notion pull for %s: %s", rel, conflict)
+                    continue
+
+                if dry_run:
+                    planned = "update" if existing is not None else "create"
+                    results.append(f"plan {planned} {rel}")
                     continue
 
                 stem = Path(rel).stem
