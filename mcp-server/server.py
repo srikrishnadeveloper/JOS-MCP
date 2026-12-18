@@ -3927,7 +3927,7 @@ async def update_page(name: str, content: str, reason: str = "") -> str:
 @mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True))
 async def update_page_meta(name: str, add_tags: list[str] | None = None, remove_tags: list[str] | None = None,
                            add_aliases: list[str] | None = None, remove_aliases: list[str] | None = None,
-                           reason: str = "") -> str:
+                           title: str = "", reason: str = "") -> str:
     """Add or remove tags/aliases in a page's frontmatter without touching the body.
 
     The metadata-curation write: tagging sweeps and alias authoring (aliases
@@ -3941,6 +3941,10 @@ async def update_page_meta(name: str, add_tags: list[str] | None = None, remove_
         remove_tags:   tags to remove (absent ones ignored).
         add_aliases:   aliases to add.
         remove_aliases: aliases to remove.
+        title:         replace the frontmatter title (the display name search
+                       results lead with) — the one scalar metadata field;
+                       born-wrong or dated titles otherwise need raw frontmatter
+                       edits through edit_lines.
         reason:        short reason for the commit message.
     """
     if get_writer is None:
@@ -3949,8 +3953,8 @@ async def update_page_meta(name: str, add_tags: list[str] | None = None, remove_
         writer = get_writer()
     except GitHubWriteError as e:
         return f"Error: {e}"
-    if not any([add_tags, remove_tags, add_aliases, remove_aliases]):
-        return "Error: nothing to change — pass add_tags/remove_tags/add_aliases/remove_aliases."
+    if not any([add_tags, remove_tags, add_aliases, remove_aliases, title.strip()]):
+        return "Error: nothing to change — pass add_tags/remove_tags/add_aliases/remove_aliases/title."
 
     engine = _get_engine()
     page = engine.get_page(name)
@@ -3993,6 +3997,15 @@ async def update_page_meta(name: str, add_tags: list[str] | None = None, remove_
         if cur != before:
             fm[key] = cur
             changed.append(f"{key}: {before} → {cur}")
+
+    if title.strip():
+        new_title = title.strip()
+        if len(new_title) > 200:
+            return "Error: title too long (200 chars max)."
+        old_title = str(fm.get("title", ""))
+        if new_title != old_title:
+            fm["title"] = new_title
+            changed.append(f"title: {old_title!r} → {new_title!r}")
 
     if not changed:
         return f"No change — `{name}` already has the requested metadata."
