@@ -68,6 +68,19 @@ async def run():
                 r = await session.call_tool(tool, args)
                 return (r.content[0].text if r.content else ""), r
 
+            async def read_until(name, marker, attempts=5, delay=3, expect_absent=False):
+                """Read-back with bounded retry: GitHub's contents API is eventually
+                consistent for a few seconds after a write — single-shot read-backs
+                flake without proving anything is wrong with the write itself."""
+                tt = ""
+                for _ in range(attempts):
+                    tt, _ = await call("read_page", {"name": name})
+                    if (marker not in tt) if expect_absent else (marker in tt):
+                        return tt
+                    await asyncio.sleep(delay)
+                return tt
+
+
             try:
                 # 1. CREATE over the wire
                 t, _ = await call("create_page", {
@@ -79,7 +92,7 @@ async def run():
 
                 # 2. READ BACK over the wire — content must be live
                 await asyncio.sleep(2)
-                t, _ = await call("read_page", {"name": probe_rel})
+                t = await read_until(probe_rel, MARK1)
                 check("create visible in read-back", MARK1 in t, t[:100])
 
                 # 3. APPEND over the wire
@@ -89,7 +102,7 @@ async def run():
                 check("append_to_page over wire", "http" in t or "ppend" in t.lower(), t[:100])
 
                 await asyncio.sleep(2)
-                t, _ = await call("read_page", {"name": probe_rel})
+                t = await read_until(probe_rel, MARK2)
                 check("append visible in read-back", MARK2 in t and MARK1 in t, t[:100])
 
                 # 4. REMOVE_LINES over the wire — granular deletion
@@ -99,7 +112,7 @@ async def run():
                 check("remove_lines over wire", "emoved" in t or "http" in t, t[:120])
 
                 await asyncio.sleep(2)
-                t, _ = await call("read_page", {"name": probe_rel})
+                t = await read_until(probe_rel, MARK2, expect_absent=True)
                 check("removal visible — marker gone", MARK2 not in t, t[:120])
                 check("removal surgical — original kept", MARK1 in t, t[:120])
 
@@ -108,6 +121,19 @@ async def run():
                     "name": probe_rel, "block": "NEVERPRESENTLINE-ZZZ",
                 })
                 check("absent block refuses (nothing removed)", "not found" in t.lower() or "nothing removed" in t.lower(), t[:120])
+
+                # 5b. TIME-TRAVEL self-verification: the probe's writes must be
+                # visible through the git lens — write-read consistency through
+                # history itself, not just the API echo.
+                t, _ = await call("page_history", {"name": probe_rel})
+                check("probe writes visible in page_history", "create" in t.lower() or "probe" in t.lower() or "`" in t, t[:100])
+                import re as _re
+                _shas = _re.findall(r"`([0-9a-f]{7,10})`", t)
+                if _shas:
+                    t2, _ = await call("page_diff", {"name": probe_rel, "sha": _shas[-1]})
+                    check("page_diff shows probe evolution", "diff" in t2.lower() or "no changes" in t2.lower() or "lines" in t2.lower(), t2[:100])
+                else:
+                    check("page_diff shows probe evolution", False, "no shas in history output")
 
             finally:
                 # 6. DELETE — cleanup is unconditional

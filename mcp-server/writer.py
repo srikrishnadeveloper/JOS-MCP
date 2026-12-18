@@ -288,7 +288,13 @@ class GitHubWriter:
         )
         if r.status_code >= 400:
             raise _github_api_error("PUT", path, r)
-        return r.json()
+        data = r.json()
+        # The exact payload just written IS the synchronous truth — GitHub's
+        # contents API is eventually consistent for seconds after a write, so
+        # callers re-reading immediately can receive pre-write content and bake
+        # it into memory. Any write-path refresh must prefer this over a re-read.
+        data["written_content"] = content
+        return data
 
     @_serialized
     async def delete_file(self, path: str, message: str, sha: str) -> dict:

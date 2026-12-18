@@ -3043,11 +3043,19 @@ async def update_page(name: str, content: str, reason: str = "") -> str:
 
     # Re-read the authoritative GitHub copy: writer.update_wiki_page preserves
     # frontmatter and may transform the submitted body before committing it.
-    try:
-        refreshed = await writer.get_file(rel_path)
-    except Exception as exc:
-        log.warning("[sync] failed to re-read updated page %s: %s", rel_path, exc)
-        refreshed = None
+    # The payload just written is the synchronous truth — GitHub's contents API
+    # is eventually consistent for seconds after a push, and re-reading once baked
+    # pre-write content into memory (the write-roundtrip flake root-caused).
+    # Re-read only as a fallback for paths that carry no payload (dedup no-ops).
+    written = result.get("written_content")
+    if written is not None:
+        refreshed = (written, None)
+    else:
+        try:
+            refreshed = await writer.get_file(rel_path)
+        except Exception as exc:
+            log.warning("[sync] failed to re-read written page %s: %s", rel_path, exc)
+            refreshed = None
     full_content = refreshed[0] if refreshed else content
     _refresh_page_in_engine(engine, page, full_content)
 
@@ -3095,11 +3103,19 @@ async def append_to_page(name: str, content: str, heading: str = "") -> str:
     # Re-read the authoritative GitHub copy. The Contents API response does not
     # reliably include the updated base64 file body, and frontmatter must not be
     # mistaken for markdown body when refreshing search indexes.
-    try:
-        refreshed = await writer.get_file(rel_path)
-    except Exception as exc:
-        log.warning("[sync] failed to re-read appended page %s: %s", rel_path, exc)
-        refreshed = None
+    # The payload just written is the synchronous truth — GitHub's contents API
+    # is eventually consistent for seconds after a push, and re-reading once baked
+    # pre-write content into memory (the write-roundtrip flake root-caused).
+    # Re-read only as a fallback for paths that carry no payload (dedup no-ops).
+    written = result.get("written_content")
+    if written is not None:
+        refreshed = (written, None)
+    else:
+        try:
+            refreshed = await writer.get_file(rel_path)
+        except Exception as exc:
+            log.warning("[sync] failed to re-read written page %s: %s", rel_path, exc)
+            refreshed = None
     if refreshed:
         full_content, _ = refreshed
         _refresh_page_in_engine(engine, page, full_content)
@@ -3146,11 +3162,19 @@ async def remove_lines(name: str, block: str) -> str:
         result = await writer.remove_from_wiki_page(rel_path, block)
     except GitHubWriteError as e:
         return f"Error: {e}"
-    try:
-        refreshed = await writer.get_file(rel_path)
-    except Exception as exc:
-        log.warning("[sync] failed to re-read line-removed page %s: %s", rel_path, exc)
-        refreshed = None
+    # The payload just written is the synchronous truth — GitHub's contents API
+    # is eventually consistent for seconds after a push, and re-reading once baked
+    # pre-write content into memory (the write-roundtrip flake root-caused).
+    # Re-read only as a fallback for paths that carry no payload (dedup no-ops).
+    written = result.get("written_content")
+    if written is not None:
+        refreshed = (written, None)
+    else:
+        try:
+            refreshed = await writer.get_file(rel_path)
+        except Exception as exc:
+            log.warning("[sync] failed to re-read written page %s: %s", rel_path, exc)
+            refreshed = None
     if refreshed:
         full_content, _ = refreshed
         _refresh_page_in_engine(engine, page, full_content)
@@ -3196,11 +3220,19 @@ async def replace_section(name: str, heading: str, content: str) -> str:
         result = await writer.replace_section_in_wiki_page(rel_path, heading.strip(), content)
     except GitHubWriteError as e:
         return f"Error: {e}"
-    try:
-        refreshed = await writer.get_file(rel_path)
-    except Exception as exc:
-        log.warning("[sync] failed to re-read section-replaced page %s: %s", rel_path, exc)
-        refreshed = None
+    # The payload just written is the synchronous truth — GitHub's contents API
+    # is eventually consistent for seconds after a push, and re-reading once baked
+    # pre-write content into memory (the write-roundtrip flake root-caused).
+    # Re-read only as a fallback for paths that carry no payload (dedup no-ops).
+    written = result.get("written_content")
+    if written is not None:
+        refreshed = (written, None)
+    else:
+        try:
+            refreshed = await writer.get_file(rel_path)
+        except Exception as exc:
+            log.warning("[sync] failed to re-read written page %s: %s", rel_path, exc)
+            refreshed = None
     if refreshed:
         full_content, _ = refreshed
         _refresh_page_in_engine(engine, page, full_content)
