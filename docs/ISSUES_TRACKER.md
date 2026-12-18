@@ -379,8 +379,7 @@ Fixed and covered by regression tests:
 | **Problem** | Public or leaked URL can be hammered (DoS, brute-force on API key). |
 | **Fix** | Render-level rate limits, or Starlette middleware (slowapi, etc.). |
 
-### SCRIPT-001 — Naive `.env` parsing in start scripts
-
+### SCRIPT-001 — Naive `.env` parsing in start scripts [VERIFIED FIXED 2026-12-18 — server.py now loads .env itself with correct quote/comment/`$` handling, so direct launches (Cursor/Claude) no longer miss config and wrapper parsing is irrelevant. Precedence bug avoided: wrapper defaults removed since the server has its own]
 | Field | Detail |
 |-------|--------|
 | **Files** | `scripts/start.ps1` (~9–15), `scripts/start.sh` (~8–12) |

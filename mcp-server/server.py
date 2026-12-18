@@ -54,6 +54,44 @@ import sanitize  # local: redact passwords / financials before responses leave t
 # ---------------------------------------------------------------------------
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent  # opensource/ folder (parent of mcp-server/)
+
+
+def _load_dotenv(path: Path) -> None:
+    """Dependency-free .env loader — runs before any configuration is read.
+
+    Previously only the shell wrappers loaded .env (and badly: `sed`-prefixed
+    exports break on `$`, backticks, inline comments and spaces around `=`),
+    so direct launches — exactly how Cursor/Claude Desktop spawn the server —
+    silently missed every setting. Parses the common dotenv shapes: KEY=VALUE,
+    optional surrounding quotes, whitespace, and unquoted inline comments.
+    Never overrides variables already present in the environment.
+    """
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip()
+        if not key or not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
+            continue
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        elif value and not value.startswith(("'", '"')):
+            # unquoted: drop inline comments and trailing whitespace
+            value = re.split(r"\s+#", value, maxsplit=1)[0].rstrip()
+        if key not in os.environ:
+            os.environ[key] = value
+
+
+_load_dotenv(_REPO_ROOT / ".env")
+
 WIKI_DIR = Path(os.environ.get(
     "WIKI_BRAIN_DIR",
     str(_REPO_ROOT / "wiki"),  # override to point at your own vault

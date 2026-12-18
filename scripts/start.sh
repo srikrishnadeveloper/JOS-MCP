@@ -2,15 +2,9 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
-export WIKI_BRAIN_DIR="${WIKI_BRAIN_DIR:-$ROOT/wiki}"
-export MCP_TRANSPORT="${MCP_TRANSPORT:-stdio}"
+# server.py loads .env itself (handling quotes/comments/`$` correctly), so the
+# fragile sed-prefix-source hack is gone. Anything exported here still wins,
+# because the loader never overrides variables already in the environment.
 
-if [[ -f "$ROOT/.env" ]]; then
-  set -a
-  # shellcheck disable=SC1091
-  source <(grep -v '^\s*#' "$ROOT/.env" | grep -v '^\s*$' | sed 's/^/export /')
-  set +a
-fi
-
-echo "Wiki Brain MCP — WIKI_BRAIN_DIR=$WIKI_BRAIN_DIR transport=$MCP_TRANSPORT"
+echo "Wiki Brain MCP — starting (server.py applies .env and defaults)"
 exec python3 "$ROOT/mcp-server/server.py"
