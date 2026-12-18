@@ -158,6 +158,8 @@ python mcp-server/test_server.py
 | `list_tags` | `move_page` |
 | `pages_by_tag` | `write_pages` (atomic batch) |
 | `recent_changes` | |
+| `page_history` (git time-travel) | |
+| `read_page_version` | |
 | `suggest_links` | |
 | `get_graph` | |
 | `open_questions` | |
@@ -171,6 +173,10 @@ Write integrity: folder renames/deletes and page renames are **atomic** (one
 commit — a failure mid-way never leaves the wiki split). Renaming a page
 rewrites inbound `[[wikilinks]]` in the same commit; deleting a linked page
 requires `force`. Empty or drastically shrinking writes are refused.
+
+Time-travel: the wiki is git-backed, so `page_history` lists a page's commits
+and `read_page_version` reads it at any commit — agents can answer "what did
+this say before" and "when did this change" precisely.
 
 `search` + `fetch` are the [OpenAI MCP connector pair](docs/CHATGPT.md): ChatGPT
 calls `search(query)` to find pages, then `fetch(id)` to read a page's full
