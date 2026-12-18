@@ -561,14 +561,28 @@ class GitHubWriter:
         """Remove a file. GitHub requires the current SHA to prevent accidental overwrites."""
         _check_repo_path(path)
         client = await self._http_client()
-        r = await client.request(
-            "DELETE",
-            f"{self.base}/contents/{path}",
-            headers=self.headers,
-            json={"message": message, "branch": self.branch, "sha": sha},
-            timeout=20,
-        )
+        try:
+            r = await self._api("DELETE", f"{self.base}/contents/{path}",
+                headers=self.headers,
+                json={"message": message, "branch": self.branch, "sha": sha},
+                timeout=20,
+            )
+        except GitHubWriteError:
+            # transport exhausted — the delete may have landed server-side.
+            # Recovery is exact: the file either exists or it does not.
+            probe = await self.get_file(path)
+            if probe is None:
+                log.warning("[writer] DELETE %s transport-failed but file verified absent — recovered as success", path)
+                return {"recovered": True}
+            raise
         if r.status_code >= 400:
+            if r.status_code in (409, 422) or r.status_code >= 500:
+                # possibly our own first attempt landing before a retried one —
+                # absence verification disambiguates from a genuine conflict
+                probe = await self.get_file(path)
+                if probe is None:
+                    log.warning("[writer] DELETE %s failed %s but file verified absent — recovered as success", path, r.status_code)
+                    return {"recovered": True}
             raise _github_api_error("DELETE", path, r)
         data = r.json()
         _commit = data.get("commit") or {}
