@@ -775,6 +775,13 @@ Body text
         async def patch(self, url, json=None, **kw):
             self.calls.append(("PATCH", url, json))
             return _FakeResp(200, {})
+        async def request(self, method, url, **kw):
+            # the writer's retry layer calls client.request() — dispatch to the
+            # method-specific fakes so existing test expectations hold
+            handler = {"GET": self.get, "POST": self.post, "PATCH": self.patch}.get(method)
+            if handler is None:
+                return _FakeResp(404, {})
+            return await handler(url, **kw)
 
     def _writer_with(fake):
         wr = wmod.GitHubWriter("t", "o/r")
@@ -1247,6 +1254,15 @@ Body text
             if self.patch_calls == 1:
                 return R(422, '{"message":"Update is not a fast forward"}')
             return R(200)
+        async def request(self, method, url, **kw):
+            handler = {"GET": self.get, "POST": self.post, "PATCH": self.patch}.get(method)
+            if handler is None:
+                class NR:
+                    status_code = 404
+                    def json(self):
+                        return {}
+                return NR()
+            return await handler(url, **kw)
     async def _ff_run():
         wr_ff = writer_mod.GitHubWriter("tok", "owner/repo")
         fc = FFClient()

@@ -218,6 +218,35 @@ class GitHubWriter:
             self._client_loop = loop
         return self._client
 
+    async def _api(self, method: str, url: str, **kwargs) -> httpx.Response:
+        """One GitHub API request with retry on transient upstream failure.
+
+        GitHub 5xx responses and transport errors are transient by definition —
+        the request almost never executed — so retrying with short backoff
+        eliminates most user-visible failures at the source instead of letting
+        one blip cascade through a write sequence (observed 2026-12-18: a single
+        503 on append poisoned a whole write round-trip). 4xx returns
+        immediately since it is deterministic. At-least-once is already the
+        writer's delivery tradeoff: a retried write whose first attempt actually
+        landed surfaces as a conflict, it does not corrupt.
+        """
+        client = await self._http_client()
+        response = None
+        for attempt in range(3):
+            try:
+                response = await client.request(method, url, **kwargs)
+            except httpx.TransportError as e:
+                if attempt < 2:
+                    await asyncio.sleep(0.6 * (attempt + 1))
+                    continue
+                raise GitHubWriteError(f"GitHub {method} failed: transport error after 3 attempts ({e})") from e
+            if response.status_code in (500, 502, 503, 504) and attempt < 2:
+                log.info("GitHub %s transient %s — retrying (attempt %d)", method, response.status_code, attempt + 1)
+                await asyncio.sleep(0.6 * (attempt + 1))
+                continue
+            return response
+        return response
+
     # -------------------------------------------------------------------
     # Low-level GitHub API
     # LEARN: Every file on GitHub has a SHA (version id). You must send the SHA
@@ -227,8 +256,7 @@ class GitHubWriter:
     async def get_file(self, path: str) -> tuple[str, str] | None:
         """Fetch file text + SHA. SHA is required for updates/deletes (optimistic locking)."""
         client = await self._http_client()
-        r = await client.get(
-            f"{self.base}/contents/{path}",
+        r = await self._api("GET", f"{self.base}/contents/{path}",
             params={"ref": self.branch},
             headers=self.headers,
             timeout=20,
@@ -246,8 +274,7 @@ class GitHubWriter:
         Read-only; uses the same token as writes. Newest first."""
         _check_repo_path(path)
         client = await self._http_client()
-        r = await client.get(
-            f"{self.base}/commits",
+        r = await self._api("GET", f"{self.base}/commits",
             params={"path": path, "sha": self.branch, "per_page": min(max(limit, 1), 50)},
             headers=self.headers,
             timeout=20,
@@ -273,8 +300,7 @@ class GitHubWriter:
         if not re.fullmatch(r"[A-Za-z0-9._/-]{1,120}", ref or ""):
             raise GitHubWriteError(f"invalid ref: {ref!r}")
         client = await self._http_client()
-        r = await client.get(
-            f"{self.base}/contents/{path}",
+        r = await self._api("GET", f"{self.base}/contents/{path}",
             params={"ref": ref},
             headers=self.headers,
             timeout=20,
@@ -299,7 +325,7 @@ class GitHubWriter:
         means it includes or has diverged from our commit (accept as reality).
         """
         for attempt in range(6):
-            r = await client.get(f"{self.base}/commits/{self.branch}", headers=self.headers, timeout=20)
+            r = await self._api("GET", f"{self.base}/commits/{self.branch}", headers=self.headers, timeout=20)
             if r.status_code >= 400:
                 raise _github_api_error("GET", f"commits/{self.branch}", r)
             tip = r.json()
@@ -308,7 +334,7 @@ class GitHubWriter:
             floor = self._last_tip_sha
             if not floor or sha == floor:
                 return sha, tree_sha
-            cr = await client.get(f"{self.base}/compare/{sha}...{floor}", headers=self.headers, timeout=20)
+            cr = await self._api("GET", f"{self.base}/compare/{sha}...{floor}", headers=self.headers, timeout=20)
             if cr.status_code == 200 and cr.json().get("status") in ("ahead", "identical"):
                 # our own commit is strictly ahead of the fetched tip — replica lag
                 await asyncio.sleep(0.7 * (attempt + 1))
@@ -336,8 +362,7 @@ class GitHubWriter:
         if sha:
             body["sha"] = sha
         client = await self._http_client()
-        r = await client.put(
-            f"{self.base}/contents/{path}",
+        r = await self._api("PUT", f"{self.base}/contents/{path}",
             headers=self.headers,
             json=body,
             timeout=30,
@@ -680,8 +705,7 @@ class GitHubWriter:
         """List immediate children under a repo path. Returns [] when missing."""
         dir_path = dir_path.strip("/")
         client = await self._http_client()
-        r = await client.get(
-            f"{self.base}/contents/{dir_path}",
+        r = await self._api("GET", f"{self.base}/contents/{dir_path}",
             params={"ref": self.branch},
             headers=self.headers,
             timeout=20,
@@ -788,8 +812,7 @@ class GitHubWriter:
 
         # 1. branch tip + full tree
         tip_sha, tree_sha = await self._fetch_tip(client)
-        r = await client.get(
-            f"{self.base}/git/trees/{tree_sha}",
+        r = await self._api("GET", f"{self.base}/git/trees/{tree_sha}",
             params={"recursive": "1"},
             headers=self.headers,
             timeout=30,
@@ -830,8 +853,7 @@ class GitHubWriter:
             else:
                 final_content = _build_page(final_content, None, None)
             op["_final_content"] = final_content
-            r = await client.post(
-                f"{self.base}/git/blobs",
+            r = await self._api("POST", f"{self.base}/git/blobs",
                 json={"content": final_content, "encoding": "utf-8"},
                 headers=self.headers,
                 timeout=20,
@@ -846,8 +868,7 @@ class GitHubWriter:
             })
 
         # 4. new tree + commit + ref advance
-        r = await client.post(
-            f"{self.base}/git/trees",
+        r = await self._api("POST", f"{self.base}/git/trees",
             json={"base_tree": tree_sha, "tree": tree_entries},
             headers=self.headers,
             timeout=30,
@@ -855,8 +876,7 @@ class GitHubWriter:
         if r.status_code >= 400:
             raise _github_api_error("POST", "git/trees", r)
         new_tree_sha = r.json()["sha"]
-        r = await client.post(
-            f"{self.base}/git/commits",
+        r = await self._api("POST", f"{self.base}/git/commits",
             json={"message": message[:250], "tree": new_tree_sha, "parents": [tip_sha]},
             headers=self.headers,
             timeout=20,
@@ -905,8 +925,7 @@ class GitHubWriter:
         tip_sha, tree_sha = await self._fetch_tip(client)
 
         # 2. full recursive tree — blob SHAs let us move files without refetching content
-        r = await client.get(
-            f"{self.base}/git/trees/{tree_sha}",
+        r = await self._api("GET", f"{self.base}/git/trees/{tree_sha}",
             params={"recursive": "1"},
             headers=self.headers,
             timeout=30,
@@ -946,8 +965,7 @@ class GitHubWriter:
             })
             moved.append((entry["path"], new_path))
 
-        r = await client.post(
-            f"{self.base}/git/trees",
+        r = await self._api("POST", f"{self.base}/git/trees",
             json={"base_tree": tree_sha, "tree": tree_entries},
             headers=self.headers,
             timeout=30,
@@ -960,8 +978,7 @@ class GitHubWriter:
         msg = f"wiki: rename folder {old_folder} → {new_folder}"
         if reason:
             msg += f" — {reason[:120]}"
-        r = await client.post(
-            f"{self.base}/git/commits",
+        r = await self._api("POST", f"{self.base}/git/commits",
             json={"message": msg, "tree": new_tree_sha, "parents": [tip_sha]},
             headers=self.headers,
             timeout=20,
@@ -1016,8 +1033,7 @@ class GitHubWriter:
 
         tip_sha, tree_sha = await self._fetch_tip(client)
 
-        r = await client.get(
-            f"{self.base}/git/trees/{tree_sha}",
+        r = await self._api("GET", f"{self.base}/git/trees/{tree_sha}",
             params={"recursive": "1"},
             headers=self.headers,
             timeout=30,
@@ -1044,8 +1060,7 @@ class GitHubWriter:
         # create blobs for rewritten linker content
         tree_entries = []
         for path, content in link_rewrites.items():
-            r = await client.post(
-                f"{self.base}/git/blobs",
+            r = await self._api("POST", f"{self.base}/git/blobs",
                 json={"content": content, "encoding": "utf-8"},
                 headers=self.headers,
                 timeout=20,
@@ -1068,8 +1083,7 @@ class GitHubWriter:
         })
         tree_entries.append({"path": old_path, "mode": source.get("mode", "100644"), "type": "blob", "sha": None})
 
-        r = await client.post(
-            f"{self.base}/git/trees",
+        r = await self._api("POST", f"{self.base}/git/trees",
             json={"base_tree": tree_sha, "tree": tree_entries},
             headers=self.headers,
             timeout=30,
@@ -1083,8 +1097,7 @@ class GitHubWriter:
             msg += f" (+{len(link_rewrites)} link update(s))"
         if reason:
             msg += f" — {reason[:100]}"
-        r = await client.post(
-            f"{self.base}/git/commits",
+        r = await self._api("POST", f"{self.base}/git/commits",
             json={"message": msg, "tree": new_tree_sha, "parents": [tip_sha]},
             headers=self.headers,
             timeout=20,
@@ -1135,8 +1148,7 @@ class GitHubWriter:
 
         tip_sha, tree_sha = await self._fetch_tip(client)
 
-        r = await client.get(
-            f"{self.base}/git/trees/{tree_sha}",
+        r = await self._api("GET", f"{self.base}/git/trees/{tree_sha}",
             params={"recursive": "1"},
             headers=self.headers,
             timeout=30,
@@ -1163,8 +1175,7 @@ class GitHubWriter:
             for e in victims
         ]
 
-        r = await client.post(
-            f"{self.base}/git/trees",
+        r = await self._api("POST", f"{self.base}/git/trees",
             json={"base_tree": tree_sha, "tree": tree_entries},
             headers=self.headers,
             timeout=30,
@@ -1176,8 +1187,7 @@ class GitHubWriter:
         msg = f"wiki: delete folder {folder}"
         if reason:
             msg += f" — {reason[:120]}"
-        r = await client.post(
-            f"{self.base}/git/commits",
+        r = await self._api("POST", f"{self.base}/git/commits",
             json={"message": msg, "tree": new_tree_sha, "parents": [tip_sha]},
             headers=self.headers,
             timeout=20,

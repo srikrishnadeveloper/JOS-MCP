@@ -34,6 +34,10 @@ env["MCP_TRANSPORT"] = "streamable-http"
 env["MCP_API_KEY"] = "test-key-32-chars-minimum-length-xx"
 env["PORT"] = "8939"
 env["WIKI_BRAIN_DIR"] = wiki_copy
+# Hydration serves a codeload tarball that lags real writes by minutes —
+# nondeterministic for a probe harness. Probe verification is memory-first
+# and self-contained; production-config hydration is verified separately.
+env["WIKI_HYDRATE"] = "0"
 env["GITHUB_TOKEN"] = TOKEN
 env["GITHUB_REPO"] = REPO
 
