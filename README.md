@@ -32,7 +32,7 @@ Wiki Brain is an [MCP](https://modelcontextprotocol.io/) server that indexes you
 **Windows:**
 
 ```powershell
-git clone https://github.com/srikrishnadeveloper/JOS-MCP.git
+git clone https://github.com/srikrishnadeveloper/JOS-MCP.git wiki-brain
 cd wiki-brain
 .\scripts\install.ps1
 ```
@@ -40,7 +40,7 @@ cd wiki-brain
 **macOS / Linux:**
 
 ```bash
-git clone https://github.com/srikrishnadeveloper/JOS-MCP.git
+git clone https://github.com/srikrishnadeveloper/JOS-MCP.git wiki-brain
 cd wiki-brain
 chmod +x scripts/*.sh
 ./scripts/install.sh
