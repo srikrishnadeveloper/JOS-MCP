@@ -2265,7 +2265,7 @@ async def append_to_page(name: str, content: str, heading: str = "") -> str:
     return f"Appended to {rel_path} ({target})\n{commit_url}{notion_note}{link_warning}"
 
 
-@mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True))
+@mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=True))
 async def replace_section(name: str, heading: str, content: str) -> str:
     """Replace the body of ONE section in a page — targeted editing without full-page rewrite.
 
