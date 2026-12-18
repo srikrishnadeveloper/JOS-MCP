@@ -134,21 +134,26 @@ if ready:
     pages = health.get("wiki_pages", 0)
     check("hydrated page count far above demo (11)", pages > 30, f"pages={pages}")
 
-    init = rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}})
-    r = rpc("tools/call", {"name": "refresh_wiki", "arguments": {}}, rid=2)
-    text = ""
-    try:
-        text = r["result"]["content"][0]["text"]
-    except Exception:
-        text = str(r)[:200]
-    check("refresh_wiki succeeds over wire (hydrated)", "refreshed" in text.lower() or "skipped" in text.lower(), text[:120])
+    # Real MCP client — streamable-http requires session negotiation that a
+    # hand-rolled POST cannot reproduce (session id headers, initialized
+    # notification); the round-trip harness pattern is the proven one.
+    import asyncio
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamablehttp_client
 
-    r = rpc("tools/call", {"name": "search", "arguments": {"query": "the"}}, rid=3)
-    try:
-        stext = r["result"]["content"][0]["text"]
-    except Exception:
-        stext = str(r)[:200]
-    check("search serves hydrated content post-refresh", "alex" not in stext.lower()[:400] and len(stext) > 50, stext[:110])
+    async def wire_checks():
+        headers = {"Authorization": "Bearer test-key-32-chars-minimum-length-xx"}
+        async with streamablehttp_client(f"http://127.0.0.1:{PORT}/mcp", headers=headers) as (read, write, _):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                r = await session.call_tool("refresh_wiki", {})
+                text = r.content[0].text if r.content else ""
+                check("refresh_wiki succeeds over wire (hydrated)", "refreshed" in text.lower() or "skipped" in text.lower(), text[:120])
+                r = await session.call_tool("search", {"query": "the"})
+                stext = r.content[0].text if r.content else ""
+                check("search serves hydrated content post-refresh", "alex" not in stext.lower()[:400] and len(stext) > 50, stext[:110])
+
+    asyncio.run(wire_checks())
 
 print(f"\nHYDRATION BOOT: {PASS}/{PASS+FAIL} passed" + (" — ALL GREEN" if FAIL == 0 else f" — {FAIL} FAILURES"))
 sys.exit(0 if FAIL == 0 else 1)
