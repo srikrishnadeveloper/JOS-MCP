@@ -249,6 +249,54 @@ class GitHubWriter:
             return response
         return response
 
+    async def _ref_points_at(self, sha: str) -> bool | None:
+        """True if the branch ref currently points at sha, False if it points
+        elsewhere, None if the check itself failed. Used to disambiguate a
+        transport-failed ref advance: the PATCH may have landed server-side
+        even though we never saw the response."""
+        try:
+            r = await self._api("GET", f"{self.base}/git/refs/heads/{self.branch}",
+                headers=self.headers, timeout=15)
+            if r.status_code != 200:
+                return None
+            return str((r.json().get("object") or {}).get("sha") or "") == sha
+        except Exception:
+            return None
+
+    async def _advance_ref(self, new_commit_sha: str) -> httpx.Response:
+        """PATCH the branch ref to a commit we just created, with transport
+        retry (via _api) and exact-ref ambiguity recovery.
+
+        The ref PATCH is the only externally visible mutation of an atomic
+        write — every tree/commit object before it is garbage-collectible. But
+        a bare client.patch had two holes: no transport retry (one blip failed
+        the whole op, orphaning the commit), and maximal ambiguity on
+        transport exhaustion (the PATCH may have landed — reporting failure
+        while the write is live diverges memory from reality). Recovery here
+        is cheap and exact: the ref either points at our commit or it does
+        not. Returns the final response on the non-error path; raises
+        GitHubWriteError only when failure is genuine."""
+        try:
+            return await self._api("PATCH", f"{self.base}/git/refs/heads/{self.branch}",
+                json={"sha": new_commit_sha},
+                headers=self.headers,
+                timeout=20,
+            )
+        except GitHubWriteError:
+            landed = await self._ref_points_at(new_commit_sha)
+            if landed:
+                log.warning("[writer] ref advance transport-failed but ref verified at %s — recovered as success", new_commit_sha[:8])
+                self._last_tip_sha = new_commit_sha
+                self._last_tip_at = time.monotonic()
+
+                class _Recovered:
+                    status_code = 200
+                    text = ""
+                    def json(self):
+                        return {"object": {"sha": new_commit_sha}}
+                return _Recovered()  # type: ignore[return-value]
+            raise
+
     # -------------------------------------------------------------------
     # Low-level GitHub API
     # LEARN: Every file on GitHub has a SHA (version id). You must send the SHA
@@ -1139,12 +1187,7 @@ class GitHubWriter:
 
         # 5. advance the branch ref — the only mutation visible to the world.
         #    Everything before this step is garbage-collectible if we fail here.
-        r = await client.patch(
-            f"{self.base}/git/refs/heads/{self.branch}",
-            json={"sha": new_commit_sha},
-            headers=self.headers,
-            timeout=20,
-        )
+        r = await self._advance_ref(new_commit_sha)
         if r.status_code >= 400:
             # Fast-forward rejection means a concurrent committer advanced the
             # branch between our tip read and this PATCH — the wiki repo is
@@ -1257,12 +1300,7 @@ class GitHubWriter:
             raise _github_api_error("POST", "git/commits", r)
         new_commit_sha = r.json()["sha"]
 
-        r = await client.patch(
-            f"{self.base}/git/refs/heads/{self.branch}",
-            json={"sha": new_commit_sha},
-            headers=self.headers,
-            timeout=20,
-        )
+        r = await self._advance_ref(new_commit_sha)
         if r.status_code >= 400:
             # Unlike the folder operations this one must NOT silently retry:
             # the link-rewrite content was computed from pages as they were, and
@@ -1348,12 +1386,7 @@ class GitHubWriter:
             raise _github_api_error("POST", "git/commits", r)
         new_commit_sha = r.json()["sha"]
 
-        r = await client.patch(
-            f"{self.base}/git/refs/heads/{self.branch}",
-            json={"sha": new_commit_sha},
-            headers=self.headers,
-            timeout=20,
-        )
+        r = await self._advance_ref(new_commit_sha)
         if r.status_code >= 400:
             if r.status_code == 422 and "fast forward" in r.text.lower() and _attempt < 3:
                 log.info("delete conflict — retrying against fresh branch tip (attempt %d)", _attempt + 1)

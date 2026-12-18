@@ -1306,6 +1306,52 @@ Body text
     test("fast-forward retried exactly once", fc.patch_calls == 2)
     test("rename completes after retry", len(moved_ff) == 1)
 
+    print("\n46b. Ref-advance transport recovery (atomic ops)")
+    class TransportFailPatchClient:
+        """PATCH always dies in transport; GET ref shows the commit landed — recovery must succeed."""
+        is_closed = False
+        def __init__(self, ref_sha_after):
+            self.ref_sha = ref_sha_after
+        async def get(self, url, **kw):
+            class R:
+                def __init__(self, outer):
+                    self.status_code = 200
+                    self._o = outer
+                def json(self):
+                    if "git/refs/heads/" in url:
+                        return {"object": {"sha": self._o.ref_sha}}
+                    if "commits/" in url and "git/commits" not in url:
+                        return {"sha": "tip1", "commit": {"tree": {"sha": "tree1"}}}
+                    return {"tree": [{"type": "blob", "path": "wiki/f/a.md", "sha": "b1", "mode": "100644"}], "truncated": False}
+            return R(self)
+        async def post(self, url, json=None, **kw):
+            class R:
+                status_code = 201
+                def json(self):
+                    return {"sha": "newcommit1"}
+            return R()
+        async def patch(self, url, json=None, **kw):
+            raise httpx.TransportError("connection reset mid-patch")
+        async def request(self, method, url, **kw):
+            handler = {"GET": self.get, "POST": self.post, "PATCH": self.patch}.get(method)
+            return await handler(url, **kw)
+
+    async def _tf_run(landed):
+        wr_tf = writer_mod.GitHubWriter("tok", "owner/repo")
+        wr_tf._client = TransportFailPatchClient("newcommit1" if landed else "tip1")
+        wr_tf._client_loop = asyncio.get_running_loop()
+        return await wr_tf.rename_wiki_folder_atomic("f", "g")
+
+    import httpx as _hx  # ensure the name exists in this scope for the mock
+    import httpx
+    moved_tf = asyncio.run(_tf_run(True))
+    test("transport-failed ref advance recovers when commit verified at ref", len(moved_tf) == 1)
+    try:
+        asyncio.run(_tf_run(False))
+        test("transport-failed ref advance with no landing raises", False)
+    except Exception:
+        test("transport-failed ref advance with no landing raises", True)
+
 
 
     print("\n47. Expansion accumulation cap (big-page precision)")
