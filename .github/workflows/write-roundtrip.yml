@@ -24,6 +24,15 @@ permissions:
   contents: write # probes create/rename/delete pages in this very repo
   issues: write # failure alerting opens an issue
 
+# Probe writes share one scratch branch, force-reset at run start — overlapping
+# runs would force-reset each other's probe state mid-flight and produce
+# genuine conflicts masquerading as regressions (the same interference class as
+# the cross-harness scratchpad collision, one level down). Serialize at the
+# Actions level: queue, never overlap.
+concurrency:
+  group: write-roundtrip
+  cancel-in-progress: false
+
 jobs:
   roundtrip:
     runs-on: ubuntu-latest
