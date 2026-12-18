@@ -229,8 +229,11 @@ async def run():
                 t, _ = await call("get_backlinks", {"name": renamed_rel})
                 check("backlinks survive rename", "sibling" in t.lower(), t[:130])
 
-                # rename back so the rest of the lifecycle is unchanged
-                await call("rename_page", {"name": renamed_rel, "new_name": probe_stem})
+                # rename back so the rest of the lifecycle is unchanged —
+                # verified: a silent failure here cascades into misleading
+                # not-found noise across every downstream probe
+                t, _ = await call("rename_page", {"name": renamed_rel, "new_name": probe_stem})
+                check("rename-back over wire", "error" not in t.lower()[:60], t[:110])
                 await asyncio.sleep(2)
                 # cleanup sibling (after the rename verification used it)
                 await call("delete_page", {"name": f"probe-rt/{probe_stem}-sibling", "reason": "roundtrip probe cleanup", "force": True})
