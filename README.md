@@ -161,8 +161,8 @@ python mcp-server/test_server.py
 | `get_stats` | `rename_folder` |
 | `list_tags` | `move_page` |
 | `pages_by_tag` | `write_pages` (atomic batch) |
+| `recent_changes` | `ingest_url` (web → cited source page) |
 | `suggest_links` | `update_page_meta` (tags/aliases) |
-| `recent_changes` | |
 | `page_history` (git time-travel) | |
 | `read_page_version` | |
 | `page_diff` | |

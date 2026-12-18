@@ -266,6 +266,17 @@ async def run():
                     t, _ = await call("delete_folder", {"folder": "probe-rt/fld2", "reason": "probe cleanup"})
                     check("delete_folder over wire", "error" not in t.lower()[:60], t[:100])
 
+
+                # 5c. INGESTION probe — ingest_url is write-path too: fetch,
+                # convert, file, and verify the source citation lands.
+                t, _ = await call("ingest_url", {"url": "https://example.com", "folder": "probe-rt", "name": probe_stem + "-ing"})
+                check("ingest_url over wire", "ingested" in t.lower(), t[:110])
+                t = await read_until(f"probe-rt/{probe_stem}-ing", "example.com", attempts=4)
+                check("ingested page cites source", "example.com" in t.lower(), t[:110])
+                t2, _ = await call("ingest_url", {"url": "https://example.com", "folder": "probe-rt", "name": probe_stem + "-ing"})
+                check("ingest duplicate refuses", "already exists" in t2.lower(), t2[:100])
+                await call("delete_page", {"name": f"probe-rt/{probe_stem}-ing", "reason": "probe cleanup", "force": True})
+
                 # 5b. TIME-TRAVEL self-verification: the probe's writes must be
                 # visible through the git lens — write-read consistency through
                 # history itself, not just the API echo.
