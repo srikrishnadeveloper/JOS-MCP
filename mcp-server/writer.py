@@ -1156,6 +1156,7 @@ class GitHubWriter:
                 return await self.rename_wiki_folder_atomic(old_folder, new_folder, reason, _attempt + 1)
             raise _github_api_error("PATCH", f"git/refs/heads/{self.branch}", r)
         self._last_tip_sha = new_commit_sha
+        self._last_tip_at = time.monotonic()
         return moved
 
     @_serialized
@@ -1275,6 +1276,7 @@ class GitHubWriter:
                 )
             raise _github_api_error("PATCH", f"git/refs/heads/{self.branch}", r)
         self._last_tip_sha = new_commit_sha
+        self._last_tip_at = time.monotonic()
 
     @_serialized
     async def delete_wiki_folder_atomic(self, folder: str, reason: str, _attempt: int = 1) -> list[str]:
@@ -1358,6 +1360,7 @@ class GitHubWriter:
                 return await self.delete_wiki_folder_atomic(folder, reason, _attempt + 1)
             raise _github_api_error("PATCH", f"git/refs/heads/{self.branch}", r)
         self._last_tip_sha = new_commit_sha
+        self._last_tip_at = time.monotonic()
         return [e["path"] for e in victims]
 
 

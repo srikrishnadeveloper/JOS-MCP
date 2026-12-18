@@ -1242,6 +1242,17 @@ Body text
     test("folder rename tolerates wiki/ prefix", 'startswith("wiki/")' in src_r)
     src_u = _insp.getsource(wr_live._update_meta_on_write)
     test("summary refreshes on write", 'data["summary"] = meta["summary"]' in src_u)
+    # Freshness-floor completeness: every successful atomic commit path that records the
+    # new tip sha must also refresh the floor timestamp, or the replica-lag floor goes
+    # stale after that op and dependent reads can hit phantom 404s.
+    import re as _re
+    _fullsrc = _insp.getsource(wr_live.GitHubWriter)
+    for _op in ("rename_wiki_folder_atomic", "rename_page_with_link_updates", "delete_wiki_folder_atomic"):
+        _opsrc = _insp.getsource(getattr(wr_live.GitHubWriter, _op))
+        test(f"{_op} refreshes floor timestamp", "_last_tip_at" in _opsrc)
+    _sha_sets = len(_re.findall(r"_last_tip_sha = (?!None)", _fullsrc))
+    _at_sets = len(_re.findall(r"_last_tip_at = time\.monotonic\(\)", _fullsrc))
+    test("every floor sha update has a timestamp", _sha_sets == _at_sets)
 
 
 
