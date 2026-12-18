@@ -665,7 +665,7 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
             return JSONResponse({
                 "status": "ok",
                 "service": "wiki-brain",
-                "transport": "streamable-http",
+                "transport": os.environ.get("MCP_TRANSPORT", "streamable-http"),
                 "commit": os.environ.get("RENDER_GIT_COMMIT") or "unknown",
             })
 
