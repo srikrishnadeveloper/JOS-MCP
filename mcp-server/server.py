@@ -1796,6 +1796,29 @@ async def page_history(name: str, limit: int = 10) -> str:
         return f"Error: {e}"
     if not rows:
         return f"No commit history found for `{rel}` — the page may predate git tracking."
+    # Follow renames backward: the atomic rename commit message is deterministic
+    # ("wiki: rename <old> -> <new>"), so when the oldest visible commit is the
+    # rename INTO this path, the page's earlier life lives under the old path —
+    # one extra lookup per hop, bounded at 3 hops.
+    followed = []
+    cur_rel, hops = rel, 0
+    while hops < 3:
+        oldest_msg = (followed or rows)[-1]["message"] if (followed or rows) else ""
+        m = re.match(r"wiki: rename (\S+) -> (\S+)", oldest_msg)
+        if not m or m.group(2) != cur_rel:
+            break
+        try:
+            older = await writer.get_file_history(m.group(1), limit=limit)
+        except GitHubWriteError:
+            break
+        if not older:
+            break
+        # drop the rename commit of the old path if duplicated, append the rest
+        followed = (followed or rows) + [r for r in older if r["message"] != oldest_msg]
+        cur_rel = m.group(1)
+        hops += 1
+    if followed:
+        rows = followed
     lines = [f"**History of `{page.stem}`** — {len(rows)} commit(s), newest first\n"]
     for r in rows:
         date = r["date"][:10] if r["date"] else "?"
