@@ -93,7 +93,72 @@ def _load_dotenv(path: Path) -> None:
 
 _load_dotenv(_REPO_ROOT / ".env")
 
-WIKI_DIR = Path(os.environ.get(
+def _hydrate_wiki_from_github() -> "Path | None":
+    """Download the configured GitHub repo's wiki/ into a local cache dir.
+
+    The Docker image bakes in the DEMO wiki — without hydration a cloud
+    deployment serves fictional demo content no matter what the write tools
+    target. When WIKI_HYDRATE=1 and GITHUB_TOKEN+GITHUB_REPO are set, pull the
+    real vault at startup so reads and writes agree. Every failure falls back
+    to the baked-in wiki — hydration must never prevent startup.
+    """
+    import logging as _logging
+    log = _logging.getLogger("wiki-brain.hydrate")
+    if os.environ.get("WIKI_HYDRATE", "").strip() != "1":
+        return None
+    repo = os.environ.get("GITHUB_REPO", "").strip()
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if not repo or not token:
+        log.warning("[hydrate] WIKI_HYDRATE=1 but GITHUB_REPO/GITHUB_TOKEN unset — using baked-in wiki")
+        return None
+    try:
+        import io
+        import tarfile
+        import tempfile
+        import urllib.request
+
+        headers = {"Authorization": f"Bearer {token}", "User-Agent": "wiki-brain-hydrate"}
+        # resolve the default branch — repos differ (master vs main)
+        req = urllib.request.Request(f"https://api.github.com/repos/{repo}", headers=headers)
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            default_branch = json.loads(resp.read().decode())["default_branch"]
+
+        tar_url = f"https://codeload.github.com/{repo}/tar.gz/refs/heads/{default_branch}"
+        req = urllib.request.Request(tar_url, headers=headers)
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            blob = resp.read()
+
+        dest = Path(tempfile.mkdtemp(prefix="wiki-hydrated-"))
+        extracted = 0
+        with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tf:
+            for member in tf.getmembers():
+                # only the wiki/ subtree; strip the <repo>-<sha>/ prefix
+                parts = member.name.split("/")
+                if len(parts) < 2 or parts[1] != "wiki":
+                    continue
+                if not member.isfile() or not member.name.endswith(".md"):
+                    continue
+                # path traversal guard — never trust archive member names
+                rel = "/".join(parts[2:])
+                if not rel or ".." in rel.split("/"):
+                    continue
+                target = dest / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with tf.extractfile(member) as src, open(target, "wb") as out:
+                    out.write(src.read())
+                extracted += 1
+        if extracted == 0:
+            log.warning("[hydrate] repo %s contained no wiki/*.md — using baked-in wiki", repo)
+            return None
+        log.info("[hydrate] pulled %d wiki pages from %s@%s", extracted, repo, default_branch)
+        return dest
+    except Exception as exc:
+        log.warning("[hydrate] failed (%s: %s) — using baked-in wiki", type(exc).__name__, exc)
+        return None
+
+
+_hydrated = _hydrate_wiki_from_github()
+WIKI_DIR = _hydrated if _hydrated is not None else Path(os.environ.get(
     "WIKI_BRAIN_DIR",
     str(_REPO_ROOT / "wiki"),  # override to point at your own vault
 ))
