@@ -64,7 +64,7 @@ Fixed and covered by regression tests:
 
 Suite: 201/201 main, 62/62 notion, 15/15 health.
 
-**Reconciliation 2026-12-17:** every heading now carries a verified status marker. 29 items verified FIXED (with regression evidence in the 117/117-passing suite or direct code inspection), 5 verified OBSOLETE (feature absent from this fork — memory layer and `search_prompts` live only in the private deployment). 31 items remain genuinely open, all MEDIUM/LOW/INFO severity: documentation drift (DOC-*), polish (SAN-*, SCRIPT-001, TEST-001), and informational notes. No open CRITICAL or HIGH items remain.
+**Reconciliation 2026-12-17:** every heading now carries a verified status marker. 29 items verified FIXED (with regression evidence in the 117/117-passing suite or direct code inspection), 5 verified OBSOLETE (feature absent from this fork — memory layer and `search_prompts` live only in the private deployment). 30 items remain genuinely open, all MEDIUM/LOW/INFO severity: documentation drift (DOC-*), polish (SAN-*, SCRIPT-001, TEST-001), and informational notes. No open CRITICAL or HIGH items remain.
 
 | Severity | Open |
 |----------|-----:|
@@ -342,7 +342,7 @@ Suite: 201/201 main, 62/62 notion, 15/15 health.
 
 ## LOW — quality, supply chain, dev experience
 
-### TEST-001 — Test suite coverage gaps
+### TEST-001 — Test suite coverage gaps [VERIFIED FIXED 2026-12-18 — every gap named here is now covered: sanitize via test_security (79/79), auth middleware + all 24 tools over real HTTP transport in test_http_integration (33/33), write tools via mocked-writer behavioral pins, path validation mutation-verified (sec 50f), privacy via 15 wire-level probe vectors, plus the credentialed write round-trip (11/11). Suite grew 117 → 250 assertions]
 
 | Field | Detail |
 |-------|--------|
