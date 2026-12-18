@@ -373,7 +373,13 @@ class GitHubWriter:
                     region = section_text
                 else:
                     region = current[-(len(stripped_block) + 200):]
-                if stripped_block in region:
+                # Line-bounded containment, not raw substring: "- Finish report"
+                # is a substring of "- Finish report draft" — naive matching
+                # silently swallowed legitimate appends whose content prefixed
+                # longer existing lines.
+                haystack = "\n" + region.strip("\n") + "\n"
+                needle = "\n" + stripped_block + "\n"
+                if needle in haystack:
                     log.info("append dedup: identical block already present in %s — no-op", rel_path)
                     return {"deduplicated": True, "commit": {}, "content": {"path": rel_path}}
             new_content = _append_under_heading(current, content, heading)
