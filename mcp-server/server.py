@@ -260,8 +260,21 @@ def _start_rehydrate_thread() -> None:
                         )
                         continue
                     carried = _carry_forward_mtimes(WIKI_DIR, new_dir)
+                    # Retire the previous hydration snapshot — every cycle
+                    # extracts a full vault copy into a fresh mkdtemp, and /tmp
+                    # persists for the service lifetime: without cleanup the disk
+                    # leak is 48 vault-copies per day (multi-GB per week on
+                    # Render). Only temp dirs we created are eligible — never
+                    # the baked-in image wiki or a WIKI_BRAIN_DIR override.
+                    old_dir = WIKI_DIR
                     WIKI_DIR = new_dir
                     _engine = new_engine
+                    try:
+                        if old_dir.name.startswith("wiki-hydrated-") and old_dir.is_dir():
+                            import shutil as _shutil
+                            _shutil.rmtree(old_dir, ignore_errors=True)
+                    except Exception:
+                        pass
                     # A boot-time hydration failure (network blip) must not brand
                     # the service demo/baked-in forever — the refresh thread
                     # succeeding 30 minutes later IS hydration.
