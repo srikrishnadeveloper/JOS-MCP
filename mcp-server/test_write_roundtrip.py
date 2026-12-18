@@ -261,8 +261,11 @@ async def run():
                     check("page_diff shows probe evolution", False, "no shas in history output")
 
             finally:
-                # 6. DELETE — cleanup is unconditional
+                # 6. DELETE — cleanup is unconditional. A failed run can strand the
+                # probe mid-move in probe-rt/sub/ (observed live: debris survived in
+                # the vault index for hours) — sweep both possible locations.
                 t, _ = await call("delete_page", {"name": probe_rel, "reason": "roundtrip probe cleanup", "force": True})
+                await call("delete_page", {"name": f"probe-rt/sub/{probe_stem}", "reason": "roundtrip stranded-probe sweep", "force": True})
                 check("delete_page cleanup", "http" in t or "elet" in t.lower(), t[:100])
 
             await asyncio.sleep(2)
