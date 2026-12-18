@@ -9,6 +9,20 @@
    - `MCP_API_KEY` (required — the server exits on startup without it)
    - `GITHUB_TOKEN` (optional)
    - `GITHUB_REPO` (optional)
+   - `WIKI_HYDRATE=1` (strongly recommended for personal use — see below)
+
+## Serving YOUR wiki instead of the demo
+
+The Docker image bakes in the fictional demo wiki. Without hydration the cloud
+service reads demo content no matter what the write tools target. Set:
+
+- `WIKI_HYDRATE=1` — pull the real vault from `GITHUB_REPO` at startup
+- `WIKI_HYDRATE_INTERVAL_MINUTES` (optional, default 30) — how often the
+  running service re-pulls so edits made through other clients stay visible
+
+Requires `GITHUB_TOKEN` + `GITHUB_REPO` (same credentials as the write tools).
+Every hydration failure falls back to the baked-in wiki — startup is never
+blocked.
 
 ## Service details
 
