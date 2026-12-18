@@ -29,6 +29,7 @@ import hmac
 import json
 import logging
 import os
+import math
 import re
 import shutil
 import subprocess
@@ -425,10 +426,20 @@ class WikiEngine:
         # stemming meant natural-language queries failed on every inflection).
         # Exact matches score full; prefix expansions score slightly less since
         # "run" also catches "rundown". Words under 3 chars stay exact-only.
+        # IDF weighting (the reference-standard relevance signal): a word's
+        # contribution scales with how RARE it is across the wiki. Without this,
+        # common words contributed exactly as much as distinctive ones, so a
+        # query like "the kubernetes deployment" ranked pages about "the"
+        # equally with pages about kubernetes.
+        total_docs = max(len(self.pages), 1)
         for word in query_words:
             indexed_forms = {word}
             if len(word) >= 3:
                 indexed_forms |= self._prefix_index_matches(word)
+            df: set = set()
+            for form in indexed_forms:
+                df |= self.word_index.get(form, set())
+            idf = math.log(1 + total_docs / max(len(df), 1))
             # Per-word scoring takes the BEST single form per page, never the sum:
             # big aggregate pages carry many inflected forms and would otherwise
             # outscore the exact-match page by volume — exact (2.0) must always
@@ -437,12 +448,12 @@ class WikiEngine:
             for form in indexed_forms:
                 exact = form == word
                 for stem in self.word_index.get(form, set()):
-                    val = 2.0 if exact else 1.5
+                    val = (2.0 if exact else 1.5) * idf
                     if val > best_per_page[stem]:
                         best_per_page[stem] = val
             for stem, val in best_per_page.items():
                 scores[stem] += val
-                if val == 2.0 and stem in self.stem_words and word in self.stem_words[stem]:
+                if val >= 2.0 * idf and stem in self.stem_words and word in self.stem_words[stem]:
                     scores[stem] += 4.0
 
         # Boost: exact phrase match in title
