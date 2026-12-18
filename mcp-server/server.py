@@ -2109,13 +2109,26 @@ def read_pages(names: list[str], max_chars_per_page: int = 2000) -> dict[str, An
                 "body": sanitize.private_placeholder(page), "private": True, "truncated": False,
             })
             continue
-        body = sanitize.redact(page.body[:max_chars_per_page])
+        # Truncate at a line boundary like read_page does — mid-line cutoffs are
+        # noise, and counting emitted lines exactly yields a usable resume offset.
         truncated = len(page.body) > max_chars_per_page
         if truncated:
-            body += f"\n\n[… truncated — {len(page.body) - max_chars_per_page} more chars; read_page for full content]"
+            cut = page.body.rfind("\n", 0, max_chars_per_page)
+            if cut <= 0:
+                cut = max_chars_per_page
+            window = page.body[:cut]
+            lines_emitted = window.count("\n") + 1
+        else:
+            window = page.body
+            lines_emitted = window.count("\n") + 1
+        body = sanitize.redact(window)
+        if truncated:
+            body += f"\n\n[… truncated — resume with read_page offset={lines_emitted}]"
         pages_out.append({
             "page": page.stem, "title": page.title, "folder": page.folder,
             "body": body, "private": False, "truncated": truncated,
+            "total_lines": page.body.count("\n") + 1,
+            "next_offset": lines_emitted if truncated else None,
         })
 
     lines = [f"## Batch read — {len(pages_out)} page(s)"]
