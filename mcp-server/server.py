@@ -4141,8 +4141,24 @@ def _rewrite_inbound_links(content: str, targets: set[str], new_stem: str) -> tu
             return "[[" + new_stem + rest + "]]"
         return m.group(0)
 
-    rewritten = _WIKILINK_RE_INNER.sub(_sub, content)
-    return rewritten, count
+    # fence-aware: a [[wikilink]] inside a fenced code block is literal example
+    # text, not a live link — rewriting it corrupts documentation of the very
+    # syntax being documented (and diverges from the fence-aware link metrics)
+    out = []
+    in_fence = False
+    fence_marker = ""
+    for line in content.split("\n"):
+        stripped = line.strip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            marker = stripped[:3]
+            if not in_fence:
+                in_fence, fence_marker = True, marker
+            elif marker == fence_marker:
+                in_fence = False
+            out.append(line)
+            continue
+        out.append(line if in_fence else _WIKILINK_RE_INNER.sub(_sub, line))
+    return "\n".join(out), count
 
 
 _WIKILINK_RE_INNER = re.compile(r"\[\[([^\]]+?)\]\]")
