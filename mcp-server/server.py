@@ -146,6 +146,12 @@ def _hydrate_wiki_from_github() -> "Path | None":
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with tf.extractfile(member) as src, open(target, "wb") as out:
                     out.write(src.read())
+                # Preserve archive mtimes — without this every file stamps at
+                # extraction time, so recent_changes reports the whole vault as
+                # just-changed after every 30-minute rehydrate cycle. codeload
+                # tarballs carry the commit timestamp per file.
+                if member.mtime:
+                    os.utime(target, (member.mtime, member.mtime))
                 extracted += 1
         if extracted == 0:
             log.warning("[hydrate] repo %s contained no wiki/*.md — using baked-in wiki", repo)
@@ -155,6 +161,27 @@ def _hydrate_wiki_from_github() -> "Path | None":
     except Exception as exc:
         log.warning("[hydrate] failed (%s: %s) — using baked-in wiki", type(exc).__name__, exc)
         return None
+
+
+def _carry_forward_mtimes(old_dir: "Path", new_dir: "Path") -> int:
+    """Copy mtimes from the previous hydration for files whose content is
+    byte-identical — codeload tarballs stamp every file at generation time,
+    so without this each 30-minute rehydrate makes the whole vault look
+    just-changed and recent_changes goes blind. A file whose content changed
+    keeps its fresh mtime, which is the honest signal."""
+    import filecmp
+    carried = 0
+    try:
+        for new_file in new_dir.rglob("*.md"):
+            rel = new_file.relative_to(new_dir)
+            old_file = old_dir / rel
+            if old_file.exists() and old_file.read_bytes() == new_file.read_bytes():
+                stat = old_file.stat()
+                os.utime(new_file, (stat.st_atime, stat.st_mtime))
+                carried += 1
+    except Exception:
+        pass
+    return carried
 
 
 def _start_rehydrate_thread() -> None:
@@ -183,10 +210,11 @@ def _start_rehydrate_thread() -> None:
                 new_dir = _hydrate_wiki_from_github()
                 if new_dir is not None:
                     global WIKI_DIR, _engine
+                    carried = _carry_forward_mtimes(WIKI_DIR, new_dir)
                     WIKI_DIR = new_dir
                     _engine = WikiEngine(new_dir)
                     logging.getLogger("wiki-brain.hydrate").info(
-                        "[hydrate] refreshed vault index from GitHub"
+                        "[hydrate] refreshed vault index from GitHub (%d mtimes carried)", carried
                     )
             except Exception as exc:  # never kill the thread
                 logging.getLogger("wiki-brain.hydrate").warning(
