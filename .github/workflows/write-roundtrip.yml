@@ -1,0 +1,63 @@
+name: Write Round-Trip
+
+# Continuous end-to-end verification of the production write path: a real MCP
+# client drives the full page lifecycle (create → update → append → edit_lines
+# → remove_lines → replace_section → move → meta → folder ops → batch →
+# time-travel → delete) over HTTP against this repo's own live vault.
+#
+# Why scheduled instead of per-push: the probes intentionally write to and
+# delete from this same repo — that is the point (verification fidelity over
+# cosmetic commit noise, per the project's verification discipline). Running
+# daily catches token expiry, GitHub API drift, and write-path regressions
+# even when no code has changed.
+#
+# Recursion safety: writes authenticated with the workflow's own GITHUB_TOKEN
+# do not trigger further workflow runs (GitHub's built-in recursion guard),
+# so the probe commits cannot loop CI.
+
+on:
+  schedule:
+    - cron: "53 3 * * *" # daily 02:37 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write # probes create/rename/delete pages in this very repo
+  issues: write # failure alerting opens an issue
+
+jobs:
+  roundtrip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r mcp-server/requirements.txt
+
+      - name: Run credentialed write round-trip against this repo's own live vault
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_WRITE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPO: srikrishnadeveloper/JOS-MCP
+        run: python mcp-server/test_write_roundtrip.py
+
+      - name: Alert on failure — open a GitHub issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          EXISTING=$(gh issue list --repo "${{ github.repository }}" --label roundtrip-failure --state open --json number --jq 'length' 2>/dev/null || echo 0)
+          if [ "$EXISTING" = "0" ]; then
+            gh issue create --repo "${{ github.repository }}" \
+              --title "Write round-trip failing — production write path unverified" \
+              --label roundtrip-failure \
+              --body "The credentialed write round-trip failed in CI. Run: $RUN_URL — the production write path (create/update/rename/delete against this repo's own live vault) is either broken or unverifiable. Common causes: token expiry, GitHub API drift, a regression in writer.py/server.py. This issue auto-creates once and stays open until fixed; close it after the round-trip passes again."
+          fi

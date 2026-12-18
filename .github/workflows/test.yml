@@ -3,6 +3,8 @@ name: Test
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'wiki/probe-rt/**'
   pull_request:
 
 permissions:
