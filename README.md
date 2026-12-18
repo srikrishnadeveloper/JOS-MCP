@@ -150,7 +150,7 @@ python mcp-server/test_server.py
 | `read_page` | `update_page` |
 | `read_pages` (batch) | `append_to_page` |
 | `get_backlinks` | `replace_section` |
-|  | Delete an exact block of lines — the granular inverse of append; ambiguity-safe |
+| `remove_lines` | Delete an exact block of lines — the granular inverse of append; ambiguity-safe |
 | `get_status` | `delete_page` |
 | `list_pages` | `delete_folder` |
 | `list_folders` | `rename_page` |
