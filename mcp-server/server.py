@@ -93,6 +93,22 @@ def _load_dotenv(path: Path) -> None:
 
 _load_dotenv(_REPO_ROOT / ".env")
 
+_WIKI_SOURCE = "baked-in"
+
+
+def _demo_fingerprint(wiki_dir) -> bool:
+    """Content fingerprint of the fictional demo vault — robust across renames
+    of the baked-in path. The demo persona is Alex Dev."""
+    try:
+        idx = (wiki_dir / "index.md").read_text(encoding="utf-8", errors="replace").lower()
+        if "demo wiki" in idx or "fictional" in idx:
+            return True
+        prof = (wiki_dir / "profile.md").read_text(encoding="utf-8", errors="replace").lower()
+        return "alex dev" in prof or "alex-dev" in prof
+    except Exception:
+        return False
+
+
 def _hydrate_wiki_from_github() -> "Path | None":
     """Download the configured GitHub repo's wiki/ into a local cache dir.
 
@@ -229,6 +245,18 @@ WIKI_DIR = _hydrated if _hydrated is not None else Path(os.environ.get(
     "WIKI_BRAIN_DIR",
     str(_REPO_ROOT / "wiki"),  # override to point at your own vault
 ))
+if _hydrated is not None:
+    _WIKI_SOURCE = "hydrated"
+elif os.environ.get("WIKI_BRAIN_DIR"):
+    _WIKI_SOURCE = "custom"
+elif _demo_fingerprint(WIKI_DIR):
+    # The state that silently wasteed a production deployment for weeks:
+    # serving fictional content indistinguishable from real serving.
+    _WIKI_SOURCE = "demo"
+    logging.getLogger("wiki-brain").warning(
+        "[wiki] serving the DEMO vault (fictional Alex Dev) — set WIKI_HYDRATE=1 "
+        "with GITHUB_TOKEN+GITHUB_REPO to serve the real vault, or WIKI_BRAIN_DIR for a local one"
+    )
 
 # Keep LLM responses bounded — full pages can be fetched in chunks via search.
 MAX_RESPONSE_CHARS = 12_000
@@ -859,6 +887,11 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
                 "service": "wiki-brain",
                 "transport": os.environ.get("MCP_TRANSPORT", "streamable-http"),
                 "commit": os.environ.get("RENDER_GIT_COMMIT") or "unknown",
+                # "demo" means the deployment serves fictional content — the
+                # silent-misconfiguration state that made production useless
+                # undetectably. Count is metadata only, never names/content.
+                "wiki_source": _WIKI_SOURCE,
+                "wiki_pages": len(_get_engine().pages),
             })
 
         q_token = request.query_params.get("token", "")
