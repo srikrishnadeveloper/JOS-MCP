@@ -348,61 +348,6 @@ class GitHubWriter:
         marker_path = f"{base}/.gitkeep"
         return await self.put_file(marker_path, "# Wiki folder placeholder\n", msg)
 
-    async def delete_wiki_folder(self, folder: str, reason: str) -> list[str]:
-        """Delete every file under wiki/<folder>/ (pages, markers, nested paths)."""
-        folder = folder.strip("/ ")
-        base = f"wiki/{folder}"
-        files = await self._collect_files_recursive(base)
-        if not files:
-            raise GitHubWriteError(f"Folder not found or already empty: {folder}")
-
-        deleted: list[str] = []
-        msg = f"wiki: delete folder {folder} — {reason[:120]}"
-        for path, sha in files:
-            await self.delete_file(path, msg, sha)
-            deleted.append(path)
-        return deleted
-
-    async def rename_wiki_folder(
-        self,
-        old_folder: str,
-        new_folder: str,
-        reason: str = "",
-    ) -> list[tuple[str, str]]:
-        """Move all files from wiki/<old>/ to wiki/<new>/ (preserves filenames)."""
-        old_folder = old_folder.strip("/ ")
-        new_folder = new_folder.strip("/ ")
-        old_base = f"wiki/{old_folder}"
-        new_base = f"wiki/{new_folder}"
-
-        if await self.list_directory(new_base):
-            raise GitHubWriteError(f"Destination folder already exists: {new_folder}/")
-
-        files = await self._collect_files_recursive(old_base)
-        if not files:
-            raise GitHubWriteError(f"Source folder not found: {old_folder}")
-
-        msg = f"wiki: rename folder {old_folder} → {new_folder}"
-        if reason:
-            msg += f" — {reason[:120]}"
-
-        moved: list[tuple[str, str]] = []
-        for old_path, _ in files:
-            fetched = await self.get_file(old_path)
-            if fetched is None:
-                continue
-            content, old_sha = fetched
-            rel = old_path[len(old_base):].lstrip("/")
-            new_path = f"{new_base}/{rel}"
-            await self.put_file(new_path, content, msg)
-            await self.delete_file(
-                old_path,
-                f"wiki: cleanup after folder rename to {new_folder}",
-                old_sha,
-            )
-            moved.append((old_path, new_path))
-        return moved
-
     # ------------------------------------------------------------------
     # Atomic folder rename via the GitHub git-data API.
     #
