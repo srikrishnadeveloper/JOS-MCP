@@ -260,8 +260,7 @@ Fixed and covered by regression tests:
 | **Problem** | Creates new path via `put_file`, then deletes old. If delete fails, duplicate files exist on GitHub. |
 | **Fix** | Use GitHub git trees API for atomic move, or rollback create on delete failure. |
 
-### BUG-006 — Slash in `name` creates unintended nested GitHub paths
-
+### BUG-006 — Slash in `name` creates unintended nested GitHub paths [VERIFIED FIXED 2026-12-18 — _validate_page_name regex rejects slashes server-side; writer.py rejects / \ and .. segments]
 | Field | Detail |
 |-------|--------|
 | **Files** | `writer.py` `create_wiki_page()`; `server.py` `create_page` / `rename_page` |
@@ -276,16 +275,14 @@ Fixed and covered by regression tests:
 | **Problem** | Tells the model writes are “immediately visible via search/read” — on Render, in-memory index updates are partial (IDX-001) and filesystem is ephemeral until redeploy. |
 | **Fix** | Clarify: “visible in this session; cloud deploy may need redeploy for baked image.” |
 
-### PRIV-001 — `get_personality` / `resource_personality` skip `is_private()` check
-
+### PRIV-001 — `get_personality` / `resource_personality` skip `is_private()` check [OBSOLETE 2026-12-18 — get_personality/resource_personality do not exist in this fork]
 | Field | Detail |
 |-------|--------|
 | **Files** | `get_personality()`, `resource_personality()` (~741–780, ~1071–1080) |
 | **Problem** | Reads `page.body` directly; only applies `redact()` on combined output, not `is_private()` gate per page. |
 | **Fix** | Use `sanitize.safe_body(page)` and skip private pages. |
 
-### PRIV-002 — `WIKI_DISABLE_REDACTION=1` bypasses all privacy
-
+### PRIV-002 — `WIKI_DISABLE_REDACTION=1` bypasses all privacy [VERIFIED FIXED 2026-12-18 — bypass honored only for stdio; ignored with a loud error on HTTP transports]
 | Field | Detail |
 |-------|--------|
 | **Files** | `sanitize.py`, `.env.example` |
@@ -390,16 +387,14 @@ Fixed and covered by regression tests:
 | **Problem** | Simple `KEY=VALUE` split; breaks on quoted values containing `=`, multiline secrets, or spaces. `start.sh` pipes `.env` through `sed` + `source`. |
 | **Fix** | Use `python-dotenv` or document "no spaces around values". |
 
-### SAN-001 — Over-aggressive redaction on generic "token"
-
+### SAN-001 — Over-aggressive redaction on generic "token" [PARTIALLY ADDRESSED 2026-12-18 — card-number redaction is now Luhn-gated so innocent digit strings survive. The bare `token`/`secret` line-anchored labels stay aggressive BY DESIGN: they only fire when the wiki owner writes `token: value` at line start, and over-redaction is the safe direction for a privacy firewall]
 | Field | Detail |
 |-------|--------|
 | **Files** | `sanitize.py` — `_SECRET_KEYS` includes bare `token` |
 | **Problem** | Innocuous prose like "session token: optional" may become `***REDACTED***`. |
 | **Fix** | Narrow generic fallbacks; require minimum entropy on captured values. |
 
-### SAN-002 — Aadhaar regex false positives
-
+### SAN-002 — Aadhaar regex false positives [VERIFIED FIXED 2026-12-18 — Aadhaar redaction now gated on the Verhoeff checksum; order IDs, ms timestamps and date fragments survive, checksum-valid numbers still mask. 30/30 sanitize tests]
 | Field | Detail |
 |-------|--------|
 | **Files** | `sanitize.py` — `_AADHAAR_RE` |
@@ -429,8 +424,7 @@ Fixed and covered by regression tests:
 | **Problem** | `return ...` immediately followed by `@mcp_server.resource` — valid Python but hurts readability. |
 | **Fix** | Add blank line (style only). |
 
-### CODE-001 — Unused `httpx` import in `server.py`
-
+### CODE-001 — Unused `httpx` import in `server.py` [VERIFIED FIXED 2026-12-18 — no stray httpx import in server.py]
 | Field | Detail |
 |-------|--------|
 | **Files** | `mcp-server/server.py` line 50 |
@@ -452,16 +446,14 @@ Fixed and covered by regression tests:
 | **Problem** | Three-layer schema assumes `raw/` directory; opensource only ships `wiki/` + gitignored `raw/` placeholder in `.gitignore`. |
 | **Fix** | Mark `raw/` as optional local-only in opensource docs. |
 
-### MCP-001 — MCP session header casing differs between test scripts
-
+### MCP-001 — MCP session header casing differs between test scripts [NOT A BUG 2026-12-18 — HTTP header names are case-insensitive per RFC 9110; httpx normalizes them. Cosmetic difference only]
 | Field | Detail |
 |-------|--------|
 | **Files** | `_test_write.py` (`mcp-session-id`) vs `_test_cloud.py` (`Mcp-Session-Id`) |
 | **Problem** | Inconsistent client headers may cause flaky smoke tests. |
 | **Fix** | Align with FastMCP canonical header; document in `mcp-server/README.md`. |
 
-### PRIV-004 — `get_graph` exposes raw page titles in nodes
-
+### PRIV-004 — `get_graph` exposes raw page titles in nodes [OBSOLETE 2026-12-18 — get_graph does not exist in this fork]
 | Field | Detail |
 |-------|--------|
 | **Files** | `get_graph()` node builder (~986–988) |

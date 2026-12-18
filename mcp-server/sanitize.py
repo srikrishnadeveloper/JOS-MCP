@@ -68,6 +68,55 @@ _PEM_RE = re.compile(
 _AADHAAR_RE = re.compile(r"\b\d{4}\s?\d{4}\s?\d{4}\b")
 
 # ------------------------------------------------------------------
+# Checksum gates — SAN-001/SAN-002 false-positive fix.
+#
+# Bare digit-pattern redaction masks ANY 12-digit string as an Aadhaar and any
+# 13–19 digit string as a card: order IDs, millisecond timestamps, and date
+# fragments were being destroyed even though they are not secrets. Real card
+# numbers pass the Luhn checksum and real Aadhaar numbers pass the Verhoeff
+# checksum, so gating on the checksum keeps true positives while letting
+# innocent numbers through. A forged number that passes the checksum is still
+# masked — the failure direction stays safe.
+# ------------------------------------------------------------------
+
+def _luhn_ok(digits: str) -> bool:
+    total = 0
+    for i, ch in enumerate(reversed(digits)):
+        d = int(ch)
+        if i % 2 == 1:
+            d *= 2
+            if d > 9:
+                d -= 9
+        total += d
+    return len(digits) > 0 and total % 10 == 0
+
+
+_VERHOEFF_D = [
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], [1, 2, 3, 4, 0, 6, 7, 8, 9, 5],
+    [2, 3, 4, 0, 1, 7, 8, 9, 5, 6], [3, 4, 0, 1, 2, 8, 9, 5, 6, 7],
+    [4, 0, 1, 2, 3, 9, 5, 6, 7, 8], [5, 9, 8, 7, 6, 0, 4, 3, 2, 1],
+    [6, 5, 9, 8, 7, 1, 0, 4, 3, 2], [7, 6, 5, 9, 8, 2, 1, 0, 4, 3],
+    [8, 7, 6, 5, 9, 3, 2, 1, 0, 4], [9, 8, 7, 6, 5, 4, 3, 2, 1, 0],
+]
+_VERHOEFF_P = [
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], [1, 5, 7, 6, 2, 8, 3, 0, 9, 4],
+    [5, 8, 0, 3, 7, 9, 6, 1, 4, 2], [8, 9, 1, 6, 0, 4, 3, 5, 2, 7],
+    [9, 4, 5, 3, 1, 2, 6, 8, 7, 0], [4, 2, 8, 6, 5, 7, 3, 9, 0, 1],
+    [2, 7, 9, 3, 8, 0, 6, 4, 1, 5], [7, 0, 4, 6, 9, 1, 3, 2, 5, 8],
+]
+
+
+def _verhoeff_ok(digits: str) -> bool:
+    c = 0
+    for i, ch in enumerate(reversed(digits)):
+        c = _VERHOEFF_D[c][_VERHOEFF_P[i % 8][int(ch)]]
+    return len(digits) == 12 and c == 0
+
+
+def _digits_only(matched: str) -> str:
+    return re.sub(r"\D", "", matched)
+
+# ------------------------------------------------------------------
 # Whole-page deny lists — matched against stem, folder, tags, frontmatter
 # ------------------------------------------------------------------
 PRIVATE_STEMS: set[str] = {
@@ -118,9 +167,15 @@ def redact(text: str) -> str:
     text = _SECRET_INLINE_RE.sub(
         lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", text
     )
-    text = _CARD_RE.sub("****-****-****-****", text)
+    text = _CARD_RE.sub(
+        lambda m: "****-****-****-****" if _luhn_ok(_digits_only(m.group(0))) else m.group(0),
+        text,
+    )
     text = _SSN_RE.sub("***-**-****", text)
-    text = _AADHAAR_RE.sub("**** **** ****", text)
+    text = _AADHAAR_RE.sub(
+        lambda m: "**** **** ****" if _verhoeff_ok(_digits_only(m.group(0))) else m.group(0),
+        text,
+    )
 
     return text
 
