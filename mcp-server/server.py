@@ -35,12 +35,16 @@ import shutil
 import subprocess
 import sys
 import time
+import unicodedata
 from pathlib import Path
+from types import SimpleNamespace
 from dataclasses import dataclass, field
 from collections import defaultdict
 from typing import Any
+from urllib.parse import quote
 
 import yaml
+from typing_extensions import TypedDict
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -346,6 +350,28 @@ SEARCH_EXCERPT_LEN = 300
 _WIKILINK_RE = re.compile(r"\[\[([^\]\|#]+?)(?:\#[^\]\|]+)?(?:\|[^\]]+)?\]\]")
 
 
+def _word_tokens(text: str) -> list[str]:
+    """Unicode-aware alphanumeric word tokens, including combining marks.
+
+    ASCII-only regex tokenization makes Tamil and many other real-world wiki
+    languages invisible to search. Unicode letters/numbers plus combining marks
+    form tokens here; underscores and punctuation remain separators.
+    """
+    tokens: list[str] = []
+    current: list[str] = []
+    for ch in text.casefold():
+        category = unicodedata.category(ch)
+        if category[0] in ("L", "N", "M"):
+            current.append(ch)
+        elif current:
+            if len(current) >= 2:
+                tokens.append("".join(current))
+            current = []
+    if current and len(current) >= 2:
+        tokens.append("".join(current))
+    return tokens
+
+
 def _extract_wikilinks(body: str) -> list[str]:
     """All wikilink targets in a body, ignoring fenced code blocks.
 
@@ -545,12 +571,12 @@ class WikiEngine:
                 self.name_map[key.replace("-", " ")] = page_key
 
         # Build word-level inverted index
-        words = set(re.findall(r"\b[a-z0-9]{2,}\b", body.lower()))
-        title_words = set(re.findall(r"\b[a-z0-9]{2,}\b", title.lower()))
-        stem_name_words = set(re.findall(r"\b[a-z0-9]{2,}\b", f.stem.replace("-", " ").lower()))
+        words = set(_word_tokens(body))
+        title_words = set(_word_tokens(title))
+        stem_name_words = set(_word_tokens(f.stem.replace("-", " ")))
         tag_words = set()
         for t in tags:
-            tag_words.update(re.findall(r"\b[a-z0-9]{2,}\b", t.lower()))
+            tag_words.update(_word_tokens(t))
 
         important_words = title_words | stem_name_words | tag_words
         self.stem_words[page_key] = important_words
@@ -646,7 +672,7 @@ class WikiEngine:
         self._prune_deleted_pages()
         self._refresh_external_changes()
         query_lower = query[:2048].lower().strip()
-        query_words = set(re.findall(r"\b[a-z0-9]{2,}\b", query_lower))
+        query_words = set(_word_tokens(query_lower))
         if len(query_words) > 64:
             return []
         if not query_words:
@@ -705,11 +731,14 @@ class WikiEngine:
             page = self.pages.get(stem)
             if not page or not page.aliases:
                 continue
-            alias_text = " ".join(a.lower() for a in page.aliases if isinstance(a, str))
-            if not alias_text:
+            alias_words: set[str] = set()
+            for alias in page.aliases:
+                if isinstance(alias, str):
+                    alias_words.update(_word_tokens(alias))
+            if not alias_words:
                 continue
             # length floor: 2-letter words ("my") match aliases as pure noise
-            hits = sum(1 for w in query_words if len(w) >= 3 and re.search(r"\b" + re.escape(w) + r"\b", alias_text))
+            hits = sum(1 for w in query_words if len(w) >= 3 and w in alias_words)
             if hits:
                 scores[stem] += 6.0 * hits
 
@@ -773,14 +802,48 @@ class WikiEngine:
             })
         return results
 
+    @staticmethod
+    def _casefold_index(text: str) -> tuple[str, list[int]]:
+        """Casefolded text plus a folded-offset → original-offset map."""
+        folded_parts: list[str] = []
+        original_positions: list[int] = []
+        for idx, ch in enumerate(text):
+            folded = ch.casefold()
+            folded_parts.append(folded)
+            original_positions.extend([idx] * len(folded))
+        return "".join(folded_parts), original_positions
+
+    @classmethod
+    def _casefold_pos(cls, text: str, needle: str) -> int:
+        """Original-text offset of a Unicode-casefolded needle."""
+        if not needle:
+            return -1
+        folded_text, original_positions = cls._casefold_index(text)
+        folded_pos = folded_text.find(needle.casefold())
+        if folded_pos < 0 or folded_pos >= len(original_positions):
+            return -1
+        return original_positions[folded_pos]
+
     def _match_pos(self, text: str, query: str) -> int:
         """Char offset of the best match for query in text, or -1.
 
         Shared by excerpt extraction and search-result line numbers so the two
-        can never disagree about where the match is.
+        can never disagree about where the match is. The casefold index is built
+        once per page even when fallback words are tried: casefolding can change
+        string length (`ß` → `ss`), but repeated source scans should not make
+        excerpt extraction quadratic on large pages.
         """
-        text_lower = text.lower()
-        pos = text_lower.find(query)
+        folded_text, original_positions = self._casefold_index(text)
+
+        def pos_of(needle: str) -> int:
+            if not needle:
+                return -1
+            folded_pos = folded_text.find(needle.casefold())
+            if folded_pos < 0 or folded_pos >= len(original_positions):
+                return -1
+            return original_positions[folded_pos]
+
+        pos = pos_of(query)
         if pos == -1:
             # Center on the RAREST query word present in the text — the first
             # word is often a common term ("the", "my") whose position carries
@@ -789,9 +852,9 @@ class WikiEngine:
             words = [w for w in query.split() if len(w) >= 2]
             def rarity(w: str) -> int:
                 return len(self.word_index.get(w, ()))
-            present = [w for w in words if w in text_lower]
+            present = [w for w in words if pos_of(w) != -1]
             for word in sorted(present, key=rarity):
-                pos = text_lower.find(word)
+                pos = pos_of(word)
                 if pos != -1:
                     break
         return pos
@@ -1293,15 +1356,133 @@ def _citation_branch(repo: str) -> str:
     return _citation_branch_cache
 
 
+def _quote_url_path(path: str) -> str:
+    """Percent-encode every path segment while preserving `/` separators."""
+    return "/".join(quote(segment, safe="") for segment in path.split("/"))
+
+
 def _page_url(page: "WikiPage") -> str:
     """Canonical URL for ChatGPT citations. Points at the source markdown on GitHub
     when GITHUB_REPO is configured; otherwise a stable wiki:// reference."""
     rel = f"{page.stem}.md" if (not page.folder or page.folder == "root") else f"{page.folder}/{page.stem}.md"
+    rel = _quote_url_path(rel)
     repo = os.environ.get("GITHUB_REPO", "").strip()
-    if repo:
+    if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         branch = os.environ.get("GITHUB_BRANCH", "").strip() or _citation_branch(repo)
-        return f"https://github.com/{repo}/blob/{branch}/wiki/{rel}"
+        branch = quote(branch, safe="/")
+        repo_path = _quote_url_path(repo)
+        return f"https://github.com/{repo_path}/blob/{branch}/wiki/{rel}"
     return f"wiki://{rel}"
+
+
+def _public_pages(engine: WikiEngine) -> list[WikiPage]:
+    """Pages the model is allowed to know exist at the output boundary."""
+    return [page for page in engine.pages.values() if not sanitize.is_private(page)]
+
+
+def _public_folder_counts(engine: WikiEngine) -> dict[str, int]:
+    """Folder counts over model-visible pages only; private-only folders disappear."""
+    counts: dict[str, int] = defaultdict(int)
+    for page in _public_pages(engine):
+        counts[page.folder] += 1
+    return dict(sorted(counts.items()))
+
+
+def _public_page_rel_paths(engine: WikiEngine) -> set[str]:
+    """Relative markdown paths for model-visible pages, used to filter file metadata."""
+    paths: set[str] = set()
+    for page in _public_pages(engine):
+        rel = f"{page.stem}.md" if page.folder == "root" else f"{page.folder}/{page.stem}.md"
+        paths.add(rel)
+    return paths
+
+
+
+def _out_text(value: Any) -> str:
+    """Redacted display text; structural ids/paths remain intact for tool interoperability."""
+    return sanitize.redact(str(value or ""))
+
+
+def _out_text_list(values: Any) -> list[str]:
+    """Redacted display metadata list."""
+    return [_out_text(value) for value in (values or [])]
+
+
+
+# OpenAI connector response contracts. TypedDict is intentional here: FastMCP
+# turns these types into precise outputSchema JSON while the functions continue
+# returning plain dicts for backward-compatible direct Python callers.
+class SearchResultItemRequired(TypedDict):
+    id: str
+    title: str
+    url: str
+
+
+class SearchResultItem(SearchResultItemRequired):
+    text: str
+
+
+class SearchToolOutput(TypedDict):
+    # Keep the OpenAI connector payload exact: no optional root error field that
+    # FastMCP would serialize as null on successful searches.
+    results: list[SearchResultItem]
+
+
+class FetchToolOutputRequired(TypedDict):
+    id: str
+    title: str
+    text: str
+    url: str
+
+
+class FetchToolOutput(FetchToolOutputRequired):
+    metadata: dict[str, str]
+
+
+class ReadPageToolOutputBase(TypedDict):
+    found: bool
+    query: str
+    suggestions: list[str]
+    summary: str
+
+
+class ReadPageToolOutput(ReadPageToolOutputBase):
+    page: str
+    title: str
+    folder: str
+    body: str
+    tags: list[str]
+    aliases: list[str]
+    size_kb: float
+    total_lines: int
+    offset: int
+    lines_returned: int
+    has_more: bool
+    next_offset: int | None
+    ambiguous: bool
+
+
+def _read_page_missing(name: str, suggestions: list[str], summary: str, ambiguous: bool = False) -> ReadPageToolOutput:
+    """Invariant missing-page response: no optional-key ambiguity for clients."""
+    return {
+        "found": False,
+        "query": name,
+        "suggestions": suggestions,
+        "summary": summary,
+        "page": "",
+        "title": "",
+        "folder": "",
+        "body": "",
+        "tags": [],
+        "aliases": [],
+        "size_kb": 0.0,
+        "total_lines": 0,
+        "offset": 0,
+        "lines_returned": 0,
+        "has_more": False,
+        "next_offset": None,
+        "ambiguous": ambiguous,
+    }
 
 
 # LEARN: ChatGPT (and deep research / company knowledge) require an MCP server to
@@ -1315,7 +1496,7 @@ def _page_url(page: "WikiPage") -> str:
     structured_output=True,
     annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
 )
-def search(query: str) -> dict[str, Any]:
+def search(query: str) -> SearchToolOutput:
     """Search the personal markdown wiki and return matching pages.
 
     Returns a list of results, each with an `id` (pass it to `fetch` to read the
@@ -1326,7 +1507,7 @@ def search(query: str) -> dict[str, Any]:
         query: Search terms (e.g., 'task tracker', 'python notes', 'mongodb').
     """
     if len(query) > 2048:
-        return {"results": [], "error": "query too long (max 2048 characters)"}
+        raise ValueError("query too long (max 2048 characters)")
     engine = _get_engine()
     # Internal cap 25 (not the engine default 10): the connector contract fixes
     # the query-only signature, but nothing constrains how many results we
@@ -1340,7 +1521,7 @@ def search(query: str) -> dict[str, Any]:
             continue
         results.append({
             "id":    _page_id(page),
-            "title": page.title,
+            "title": _out_text(page.title),
             "url":   _page_url(page),
             # `text` is an optional snippet ChatGPT may show under the result.
             "text":  sanitize.redact(r.get("excerpt", "")),
@@ -1356,7 +1537,7 @@ def search(query: str) -> dict[str, Any]:
     structured_output=True,
     annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
 )
-def fetch(id: str) -> dict[str, Any]:
+def fetch(id: str) -> FetchToolOutput:
     """Fetch the full markdown content of a wiki page by its id.
 
     Call this with an `id` returned by `search` (e.g. 'personal/profile' or
@@ -1379,22 +1560,28 @@ def fetch(id: str) -> dict[str, Any]:
         }
 
     if sanitize.is_private(page):
-        text = sanitize.private_placeholder(page)
-    else:
-        text = sanitize.redact(_truncate(page.body, max_chars=MAX_RESPONSE_CHARS))
+        return {
+            "id":       id,
+            "title":    "Not found",
+            "text":     f"No wiki page matches id '{id}'. Use `search` to find a valid id.",
+            "url":      "",
+            "metadata": {"found": "false"},
+        }
+
+    text = sanitize.redact(_truncate(page.body, max_chars=MAX_RESPONSE_CHARS))
 
     # metadata values are strings — ChatGPT's fetch schema types metadata as
     # an object of string values.
     metadata = {
         "folder":  page.folder,
         "stem":    page.stem,
-        "tags":    ", ".join(page.tags or []),
-        "aliases": ", ".join(page.aliases or []),
+        "tags":    ", ".join(_out_text_list(page.tags)),
+        "aliases": ", ".join(_out_text_list(page.aliases)),
         "size_kb": str(round(page.size / 1024, 1)),
     }
     return {
         "id":       _page_id(page),
-        "title":    page.title,
+        "title":    _out_text(page.title),
         "text":     text,
         "url":      _page_url(page),
         "metadata": metadata,
@@ -1405,7 +1592,7 @@ def fetch(id: str) -> dict[str, Any]:
     structured_output=True,
     annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
 )
-def read_page(name: str, offset: int = 0, limit: int = 0) -> dict[str, Any]:
+def read_page(name: str, offset: int = 0, limit: int = 0) -> ReadPageToolOutput:
     """Read a specific wiki page by name, title, or alias.
 
     Args:
@@ -1417,49 +1604,38 @@ def read_page(name: str, offset: int = 0, limit: int = 0) -> dict[str, Any]:
     """
     engine = _get_engine()
     page = engine.get_page(name)
+    if page is not None and sanitize.is_private(page):
+        page = None
     if not page:
         # Ambiguity is a different failure than absence: the page EXISTS but the
-        # bare stem can't pick between folders. Say so explicitly and hand back
-        # the qualified names — search suggestions alone never explain why a
-        # page that clearly exists "wasn't found".
+        # bare stem can't pick between folders. Private pages do not participate
+        # in that calculus — one visible match resolves exactly as it would if
+        # the private page did not exist.
         stem_lower = name.lower().strip()
         ambiguous = sorted(k for k in engine.pages if k.rsplit("/", 1)[-1] == stem_lower or k == stem_lower)
         if len(ambiguous) > 1:
             visible = [k for k in ambiguous if not sanitize.is_private(engine.pages[k])]
             if len(visible) > 1:
                 hints = ", ".join(f"`{k}`" for k in visible)
-                return {
-                    "found":       False,
-                    "query":       name,
-                    "suggestions": visible,
-                    "summary":     f"`{name}` is ambiguous — it exists in multiple folders. Use a qualified name: {hints}",
-                    "ambiguous":   True,
-                }
-        suggestions = [
-            s for s in engine.search(name, limit=10)
-            if (candidate := engine.pages.get(s["page"])) is not None and not sanitize.is_private(candidate)
-        ][:5]
-        if suggestions:
-            hints = ", ".join(f"`{s['page']}`" for s in suggestions)
-            summary = f"Page `{name}` not found. Similar: {hints}"
-        else:
-            summary = f"Page `{name}` not found."
-        return {
-            "found":       False,
-            "query":       name,
-            "suggestions": [s["page"] for s in suggestions],
-            "summary":     summary,
-        }
-
-    # Whole-page hide — sensitive stems/folders never leave the server
-    if sanitize.is_private(page):
-        placeholder = sanitize.private_placeholder(page)
-        return {
-            "found": True, "page": page.stem, "title": page.title,
-            "folder": page.folder, "body": placeholder,
-            "tags": [], "aliases": [], "size_kb": round(page.size / 1024, 1),
-            "summary": placeholder, "private": True,
-        }
+                return _read_page_missing(
+                    name,
+                    visible,
+                    f"`{name}` is ambiguous — it exists in multiple folders. Use a qualified name: {hints}",
+                    ambiguous=True,
+                )
+            if len(visible) == 1:
+                page = engine.pages[visible[0]]
+        if page is None:
+            suggestions = [
+                s for s in engine.search(name, limit=10)
+                if (candidate := engine.pages.get(s["page"])) is not None and not sanitize.is_private(candidate)
+            ][:5]
+            if suggestions:
+                hints = ", ".join(f"`{s['page']}`" for s in suggestions)
+                summary = f"Page `{name}` not found. Similar: {hints}"
+            else:
+                summary = f"Page `{name}` not found."
+            return _read_page_missing(name, [s["page"] for s in suggestions], summary)
 
     offset = max(int(offset or 0), 0)
     limit = max(int(limit or 0), 0)
@@ -1485,20 +1661,25 @@ def read_page(name: str, offset: int = 0, limit: int = 0) -> dict[str, Any]:
         body += "\n\n[truncated — resume with read_page offset=next_offset]"
     has_more = end < total_lines or truncated_chars
     next_offset = (offset + lines_emitted) if has_more else None
+    display_title = _out_text(page.title)
+    display_tags = _out_text_list(page.tags)
+    display_aliases = _out_text_list(page.aliases)
     summary = (
-        f"# {page.title}\n"
+        f"# {display_title}\n"
         f"**File:** `{page.folder}/{page.stem}.md` · **Size:** {page.size:,} bytes · "
-        f"**Tags:** {', '.join(page.tags)}\n\n---\n\n"
+        f"**Tags:** {', '.join(display_tags)}\n\n---\n\n"
         f"{body}"
     )
     return {
         "found":   True,
+        "query":   name,
+        "suggestions": [],
         "page":    page.stem,
-        "title":   page.title,
+        "title":   display_title,
         "folder":  page.folder,
         "body":    body,
-        "tags":    list(page.tags or []),
-        "aliases": list(page.aliases or []),
+        "tags":    display_tags,
+        "aliases": display_aliases,
         "size_kb": round(page.size / 1024, 1),
         "summary": summary,
         "total_lines": total_lines,
@@ -1506,6 +1687,7 @@ def read_page(name: str, offset: int = 0, limit: int = 0) -> dict[str, Any]:
         "lines_returned": lines_emitted,
         "has_more": has_more,
         "next_offset": next_offset,
+        "ambiguous": False,
     }
 
 
@@ -1526,34 +1708,27 @@ def get_backlinks(name: str) -> dict[str, Any]:
     engine._prune_deleted_pages()
     engine._refresh_external_changes()
     page = engine.get_page(name)
-    if not page:
+    if not page or sanitize.is_private(page):
         return {"found": False, "query": name, "backlinks": [], "summary": f"Page `{name}` not found."}
 
     target_key = engine.key_for(page.folder, page.stem)
     source_keys = sorted(engine.backlinks.get(target_key, set()))
     visible = []
-    private_count = 0
     for key in source_keys:
         source = engine.pages.get(key)
-        if source is None:
+        if source is None or sanitize.is_private(source):
             continue
-        if sanitize.is_private(source):
-            private_count += 1
-            continue
-        visible.append({"page": key, "title": source.title})
+        visible.append({"page": key, "title": _out_text(source.title)})
 
     lines = [f"## Backlinks to `{page.stem}` — {len(visible)} page(s) link here", ""]
     for v in visible:
         lines.append(f"- [[{v['page']}]] — {v['title']}")
-    if private_count:
-        lines.append(f"- ({private_count} private page(s) hidden)")
-    if not visible and not private_count:
+    if not visible:
         lines.append("Nothing links here yet — this page is an island.")
     return {
         "found": True,
         "page": page.stem,
         "backlinks": visible,
-        "private_count": private_count,
         "summary": "\n".join(lines),
     }
 
@@ -1611,7 +1786,7 @@ def get_graph(focus: str = "", depth: int = 2, max_nodes: int = 120) -> dict[str
     # Pick the subset of nodes to include
     if focus:
         start = _resolve_link(engine, focus)
-        if start is None:
+        if start is None or sanitize.is_private(engine.pages[start]):
             return {
                 "focus":    focus,
                 "nodes":    [],
@@ -1651,10 +1826,10 @@ def get_graph(focus: str = "", depth: int = 2, max_nodes: int = 120) -> dict[str
         deg = sum(1 for t in adj.get(stem, set()) if t in included)
         nodes.append({
             "id":     stem,
-            "label":  page.title,
+            "label":  _out_text(page.title),
             "folder": page.folder,
             "degree": deg,
-            "tags":   list(page.tags[:4]),
+            "tags":   _out_text_list(page.tags[:4]),
             "size_kb": round(page.size / 1024, 1),
         })
 
@@ -1734,7 +1909,7 @@ def open_questions(limit: int = 30) -> dict[str, Any]:
                 markers.append({
                     "page": stem,
                     "kind": kind,
-                    "text": content[:200],
+                    "text": _out_text(content[:200]),
                 })
                 if len(markers) >= limit:
                     break
@@ -1772,7 +1947,7 @@ def suggest_links(name: str, limit: int = 10) -> dict[str, Any]:
     engine._refresh_external_changes()
 
     page = engine.get_page(name)
-    if not page:
+    if not page or sanitize.is_private(page):
         return {"suggestions": [], "summary": f"Page `{name}` not found."}
 
     existing = {t.strip().lower() for t in page.wikilinks}
@@ -1810,8 +1985,8 @@ def suggest_links(name: str, limit: int = 10) -> dict[str, Any]:
             if re.search(r"(?<![\w])" + re.escape(candidate) + r"(?![\w])", prose):
                 suggestions.append({
                     "target": other.stem if other.folder == "root" else f"{other.folder}/{other.stem}",
-                    "title": other.title,
-                    "matched": candidate,
+                    "title": _out_text(other.title),
+                    "matched": _out_text(candidate),
                 })
                 break
         if len(suggestions) >= limit:
@@ -1850,7 +2025,7 @@ def list_tags() -> dict[str, Any]:
             t = str(tag).strip().lower()
             if t:
                 counts[t] += 1
-    tags = [{"tag": t, "pages": n} for t, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+    tags = [{"tag": _out_text(t), "pages": n} for t, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
     return {"tags": tags, "total": len(tags), "summary": f"{len(tags)} distinct tags across the wiki."}
 
 
@@ -1880,7 +2055,7 @@ def pages_by_tag(tag: str, limit: int = 30) -> dict[str, Any]:
         if sanitize.is_private(page):
             continue
         if wanted in [str(t).strip().lower() for t in page.tags]:
-            rows.append({"page": stem, "title": page.title, "folder": page.folder})
+            rows.append({"page": stem, "title": _out_text(page.title), "folder": page.folder})
     rows.sort(key=lambda r: r["page"])
     total = len(rows)
     rows = rows[:limit]
@@ -1909,7 +2084,7 @@ async def page_history(name: str, limit: int = 10) -> str:
     if not page:
         return f"Page not found: {name}"
     if sanitize.is_private(page):
-        return sanitize.private_placeholder(page)
+        return f"Page not found: {name}"
     writer, err = _require_writer()
     if err:
         return err
@@ -1947,7 +2122,7 @@ async def page_history(name: str, limit: int = 10) -> str:
     lines = [f"**History of `{page.stem}`** — {len(rows)} commit(s), newest first\n"]
     for r in rows:
         date = r["date"][:10] if r["date"] else "?"
-        lines.append(f"- `{r['sha']}` {date} — {r['message']}")
+        lines.append(f"- `{r['sha']}` {date} — {_sanitize_commit_message(r['message'], engine)}")
     lines.append("\nUse read_page_version with a sha to read the page at that commit.")
     return "\n".join(lines)
 
@@ -1970,7 +2145,7 @@ async def read_page_version(name: str, sha: str) -> str:
     if not page:
         return f"Page not found: {name}"
     if sanitize.is_private(page):
-        return sanitize.private_placeholder(page)
+        return f"Page not found: {name}"
     writer, err = _require_writer()
     if err:
         return err
@@ -1983,8 +2158,10 @@ async def read_page_version(name: str, sha: str) -> str:
         return f"Error: {e}"
     if content is None:
         return f"No version of `{rel}` at `{sha}` — the page may not have existed yet, or the sha is wrong."
+    if _historical_content_is_private(content, page):
+        return f"No version of `{rel}` at `{sha}` — the page may not have existed yet, or the sha is wrong."
     redacted = sanitize.redact(content)
-    return _truncate(f"# {page.title} @ {sha[:10]}\n\n{redacted}", max_chars=MAX_RESPONSE_CHARS)
+    return _truncate(f"# {_out_text(page.title)} @ {sha[:10]}\n\n{redacted}", max_chars=MAX_RESPONSE_CHARS)
 
 
 @mcp_server.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
@@ -2003,7 +2180,7 @@ async def page_diff(name: str, sha: str) -> str:
     if not page:
         return f"Page not found: {name}"
     if sanitize.is_private(page):
-        return sanitize.private_placeholder(page)
+        return f"Page not found: {name}"
     writer, err = _require_writer()
     if err:
         return err
@@ -2015,6 +2192,8 @@ async def page_diff(name: str, sha: str) -> str:
     except GitHubWriteError as e:
         return f"Error: {e}"
     if old_content is None:
+        return f"No version of `{rel}` at `{sha}` — the page may not have existed yet."
+    if _historical_content_is_private(old_content, page):
         return f"No version of `{rel}` at `{sha}` — the page may not have existed yet."
     # Current content: GitHub is authoritative (in-memory may lag other clients)
     try:
@@ -2077,7 +2256,7 @@ def recent_changes(days: int = 7, limit: int = 20) -> dict[str, Any]:
                 ago = f"{age_s / 3600:.1f}h ago"
             else:
                 ago = f"{age_s / 86400:.1f}d ago"
-            rows.append({"page": stem, "title": page.title, "folder": page.folder, "ago": ago, "mtime": mtime})
+            rows.append({"page": stem, "title": _out_text(page.title), "folder": page.folder, "ago": ago, "mtime": mtime})
     rows.sort(key=lambda r: -r["mtime"])
     rows = rows[:limit]
     for r in rows:
@@ -2113,7 +2292,6 @@ def read_pages(names: list[str], max_chars_per_page: int = 2000) -> dict[str, An
 
     pages_out: list[dict[str, Any]] = []
     skipped: list[str] = []
-    private_count = 0
     for raw in names:
         name = str(raw).strip()[:200]
         if not name:
@@ -2123,11 +2301,7 @@ def read_pages(names: list[str], max_chars_per_page: int = 2000) -> dict[str, An
             skipped.append(name)
             continue
         if sanitize.is_private(page):
-            private_count += 1
-            pages_out.append({
-                "page": page.stem, "title": page.title, "folder": page.folder,
-                "body": sanitize.private_placeholder(page), "private": True, "truncated": False,
-            })
+            skipped.append(name)
             continue
         # Truncate at a line boundary like read_page does — mid-line cutoffs are
         # noise, and counting emitted lines exactly yields a usable resume offset.
@@ -2145,7 +2319,7 @@ def read_pages(names: list[str], max_chars_per_page: int = 2000) -> dict[str, An
         if truncated:
             body += f"\n\n[… truncated — resume with read_page offset={lines_emitted}]"
         pages_out.append({
-            "page": page.stem, "title": page.title, "folder": page.folder,
+            "page": page.stem, "title": _out_text(page.title), "folder": page.folder,
             "body": body, "private": False, "truncated": truncated,
             "total_lines": page.body.count("\n") + 1,
             "next_offset": lines_emitted if truncated else None,
@@ -2160,7 +2334,6 @@ def read_pages(names: list[str], max_chars_per_page: int = 2000) -> dict[str, An
     return {
         "pages": pages_out,
         "skipped": skipped,
-        "private_count": private_count,
         "summary": "\n".join(lines),
     }
 
@@ -2168,6 +2341,51 @@ def read_pages(names: list[str], max_chars_per_page: int = 2000) -> dict[str, An
 # ---------------------------------------------------------------------------
 # Status helpers — git + filesystem metadata for get_status / wiki://status
 # ---------------------------------------------------------------------------
+
+def _historical_content_is_private(content: str, current_page: WikiPage) -> bool:
+    """Evaluate privacy markers carried by a historical page snapshot.
+
+    Current visibility alone is insufficient for time-travel reads: a page can
+    be public today while an older revision still carries `private: true` or a
+    private tag. Folder/stem inheritance comes from the resolved current page;
+    historical frontmatter supplies the snapshot-specific markers.
+    """
+    frontmatter, _body = WikiEngine._parse_frontmatter(content or "")
+    tags = frontmatter.get("tags", [])
+    if isinstance(tags, str):
+        tags = [part.strip() for part in tags.split(",") if part.strip()]
+    elif not isinstance(tags, list):
+        tags = []
+    snapshot = SimpleNamespace(
+        frontmatter=frontmatter,
+        tags=tags,
+        stem=current_page.stem,
+        folder=current_page.folder,
+    )
+    return sanitize.is_private(snapshot)
+
+
+def _sanitize_commit_message(message: str, engine: WikiEngine) -> str:
+    """Redact credential material and private page paths from git metadata."""
+    sanitized = sanitize.redact(message or "")
+    private_paths: set[str] = set()
+    for page in engine.pages.values():
+        if not sanitize.is_private(page):
+            continue
+        rel = f"{page.stem}.md" if page.folder == "root" else f"{page.folder}/{page.stem}.md"
+        private_paths.update({rel, f"wiki/{rel}", page.stem})
+    for token in sorted(private_paths, key=len, reverse=True):
+        if token:
+            sanitized = sanitized.replace(token, "[private-page]")
+    sensitive_folders = "|".join(sorted(sanitize.PRIVATE_FOLDERS))
+    sanitized = re.sub(
+        rf"(?<![\w])(?:{sensitive_folders})(?:/[^\s→]+)?",
+        "[private-path]",
+        sanitized,
+        flags=re.IGNORECASE,
+    )
+    return sanitized
+
 
 def _get_git_info() -> dict[str, Any]:
     """Best-effort git metadata; falls back to Render env vars when .git is absent."""
@@ -2197,7 +2415,7 @@ def _get_git_info() -> dict[str, Any]:
         if r_log.returncode == 0:
             lines = r_log.stdout.strip().split("\n")
             if len(lines) >= 1: info["commit"] = lines[0]
-            if len(lines) >= 2: info["message"] = lines[1]
+            if len(lines) >= 2: info["message"] = _sanitize_commit_message(lines[1], _get_engine())
             if len(lines) >= 3: info["author"] = lines[2]
             if len(lines) >= 4: info["date"] = lines[3]
             
@@ -2214,14 +2432,13 @@ def _get_git_info() -> dict[str, Any]:
 
 
 def _get_recent_changelog() -> list[str]:
-    changelog_path = WIKI_DIR / "changelog.md"
-    if not changelog_path.exists():
-        return []
+    """Recent public changelog headings, hidden entirely if the changelog is private."""
     try:
-        content = changelog_path.read_text(encoding="utf-8")
-        # Match lines starting with ## [date] description or ## description
-        entries = re.findall(r"^##\s*(.+?)(?:\r?\n|\Z)", content, re.M)
-        return entries[:5]
+        page = _get_engine().get_page("changelog")
+        if not page or sanitize.is_private(page):
+            return []
+        entries = re.findall(r"^##\s*(.+?)(?:\r?\n|\Z)", page.body, re.M)
+        return [sanitize.redact(entry) for entry in entries[:5]]
     except Exception:
         return []
 
@@ -2229,13 +2446,15 @@ def _get_recent_changelog() -> list[str]:
 def _get_recently_modified_files() -> list[dict[str, Any]]:
     files = []
     try:
+        public_paths = _public_page_rel_paths(_get_engine())
         for p in WIKI_DIR.rglob("*.md"):
             if any(part in WikiEngine._NOISE_DIRS for part in p.parts):
                 continue
             if p.is_file() and p.name != "changelog.md" and p.name != "index.md":
                 mtime = p.stat().st_mtime
                 rel_path = p.relative_to(WIKI_DIR).as_posix()
-                files.append({"rel_path": rel_path, "mtime": mtime})
+                if rel_path in public_paths:
+                    files.append({"rel_path": rel_path, "mtime": mtime})
         files.sort(key=lambda x: x["mtime"], reverse=True)
         
         # format time ago
@@ -2259,22 +2478,14 @@ def _get_recently_modified_files() -> list[dict[str, Any]]:
 
 def _get_wiki_stats() -> dict[str, Any]:
     engine = _get_engine()
-    folders = engine.get_folders()
-    total_pages = sum(folders.values())
-    
-    # Calculate total size of markdown files
-    total_size = 0
-    try:
-        for p in WIKI_DIR.rglob("*.md"):
-            if any(part in WikiEngine._NOISE_DIRS for part in p.parts):
-                continue
-            if p.is_file():
-                total_size += p.stat().st_size
-    except Exception:
-        pass
-        
+    public_pages = _public_pages(engine)
+    folders = _public_folder_counts(engine)
+    total_pages = len(public_pages)
+    total_size = sum(len(page.content.encode("utf-8")) for page in public_pages)
+
     return {
         "total_pages": total_pages,
+        "visibility_scope": "public",
         "total_size_kb": round(total_size / 1024, 1),
         "folders": [{"name": k, "page_count": v} for k, v in sorted(folders.items(), key=lambda x: x[1], reverse=True)]
     }
@@ -2312,7 +2523,7 @@ def list_pages(folder: str = "") -> str:
         if (page := engine.pages.get(p["page"])) is not None and not sanitize.is_private(page)
     ]
     if not pages:
-        folders = engine.get_folders()
+        folders = _public_folder_counts(engine)
         folder_list = ", ".join(f"`{f}` ({c})" for f, c in folders.items())
         return f"No pages in `{folder}`. Available folders: {folder_list}"
 
@@ -2333,8 +2544,8 @@ def list_pages(folder: str = "") -> str:
         if p["folder"] != current_folder:
             current_folder = p["folder"]
             lines.append(f"\n### {current_folder}/")
-        tags = f" · {', '.join(p['tags'])}" if p["tags"] else ""
-        lines.append(f"- **{p['page']}** — {p['title']} ({p['size_kb']} KB{tags})")
+        tags = f" · {', '.join(_out_text_list(p['tags']))}" if p["tags"] else ""
+        lines.append(f"- **{p['page']}** — {_out_text(p['title'])} ({p['size_kb']} KB{tags})")
     return "\n".join(lines)
 
 
@@ -2349,27 +2560,32 @@ def get_people(name: str = "") -> str:
 
     if not name:
         page = engine.get_page("people-index")
-        if page:
-            return sanitize.safe_content(page) if not sanitize.is_private(page) else sanitize.private_placeholder(page)
+        if page and not sanitize.is_private(page):
+            return sanitize.safe_content(page)
         return "People index not found."
 
     # Try direct page match in people folder
     for stem, page in engine.pages.items():
-        if page.folder == "people" and name.lower() in stem.lower():
+        if page.folder == "people" and name.lower() in stem.lower() and not sanitize.is_private(page):
             return sanitize.safe_content(page)
 
     # Search people folder
     results = engine.search(name, folder="people")
-    if results:
-        page = engine.get_page(results[0]["page"])
-        if page:
+    for result in results:
+        page = engine.get_page(result["page"])
+        if page and not sanitize.is_private(page):
             return sanitize.safe_content(page)
 
     # Broader search
     results = engine.search(name, limit=5)
-    if results:
+    public_mentions = []
+    for r in results:
+        mentioned = engine.pages.get(r["page"])
+        if mentioned is not None and not sanitize.is_private(mentioned):
+            public_mentions.append(r)
+    if public_mentions:
         lines = [f"No dedicated page for '{name}'. Found mentions in:\n"]
-        for r in results:
+        for r in public_mentions:
             lines.append(f"- **{r['page']}** ({r['folder']}): {sanitize.redact(r['excerpt'][:150])}")
         return "\n".join(lines)
 
@@ -2380,16 +2596,17 @@ def get_people(name: str = "") -> str:
 def get_stats() -> str:
     """Get overall wiki statistics — page counts and folder breakdown."""
     engine = _get_engine()
-    folders = engine.get_folders()
-    total_size = sum(p.size for p in engine.pages.values())
+    public_pages = _public_pages(engine)
+    folders = _public_folder_counts(engine)
+    total_size = sum(len(page.content.encode("utf-8")) for page in public_pages)
 
     lines = [
         "# Wiki Brain — Statistics\n",
         "| Metric | Value |",
         "|--------|-------|",
-        f"| **Total pages** | {len(engine.pages)} |",
-        f"| **Total size** | {total_size / 1024 / 1024:.2f} MB |",
-        f"| **Folders** | {len(folders)} |",
+        f"| **Model-visible pages** | {len(public_pages)} |",
+        f"| **Model-visible size** | {total_size / 1024 / 1024:.2f} MB |",
+        f"| **Folders with visible pages** | {len(folders)} |",
     ]
     lines.extend(["", "## Pages by Folder\n"])
     for folder, count in folders.items():
@@ -2407,7 +2624,7 @@ def resource_index() -> str:
     """Navigation hub — returns the wiki index page."""
     engine = _get_engine()
     page = engine.get_page("index")
-    return sanitize.safe_content(page) if page else "Index not found."
+    return sanitize.safe_content(page) if page and not sanitize.is_private(page) else "Index not found."
 @mcp_server.resource("wiki://page/{name}")
 def resource_page(name: str) -> str:
     """Any wiki page as a first-class resource — clients can subscribe to or
@@ -2418,8 +2635,8 @@ def resource_page(name: str) -> str:
     if not page:
         return f"Page `{name}` not found."
     if sanitize.is_private(page):
-        return sanitize.private_placeholder(page)
-    title = page.title or page.stem
+        return f"Page `{name}` not found."
+    title = _out_text(page.title or page.stem)
     return sanitize.redact(f"# {title}\n\n{page.body}")
 
 
@@ -2438,7 +2655,7 @@ async def resource_status() -> str:
         f"- **Dirty (Local Changes)**: {'Yes' if status_data['git']['dirty'] else 'No'}",
         "",
         "## Wiki Knowledge Base Stats",
-        f"- **Total Pages**: {status_data['wiki']['total_pages']}",
+        f"- **Model-visible Pages**: {status_data['wiki']['total_pages']}",
         f"- **Total Size**: {status_data['wiki']['total_size_kb']} KB",
         "- **Folders Page Count**:",
     ]
@@ -2748,12 +2965,12 @@ def _index_page_in_engine(engine: WikiEngine, page: WikiPage) -> None:
         engine.name_map[key.replace(" ", "-")] = page_key
         engine.name_map[key.replace("-", " ")] = page_key
 
-    words = set(re.findall(r"\b[a-z0-9]{2,}\b", page.body.lower()))
-    title_words = set(re.findall(r"\b[a-z0-9]{2,}\b", page.title.lower()))
-    stem_words = set(re.findall(r"\b[a-z0-9]{2,}\b", page.stem.replace("-", " ").lower()))
+    words = set(_word_tokens(page.body))
+    title_words = set(_word_tokens(page.title))
+    stem_words = set(_word_tokens(page.stem.replace("-", " ")))
     tag_words: set[str] = set()
     for tag in page.tags or []:
-        tag_words.update(re.findall(r"\b[a-z0-9]{2,}\b", str(tag).lower()))
+        tag_words.update(_word_tokens(str(tag)))
 
     important = title_words | stem_words | tag_words
     engine.stem_words[page_key] = important
@@ -2775,7 +2992,7 @@ def _deindex_page_in_engine(engine: WikiEngine, page: WikiPage) -> None:
         if engine.name_map.get(key) == page_key:
             engine.name_map.pop(key, None)
 
-    body_words = set(re.findall(r"\b[a-z0-9]{2,}\b", page.body.lower()))
+    body_words = set(_word_tokens(page.body))
     for word in body_words | engine.stem_words.pop(page_key, set()):
         if page_key in engine.word_index.get(word, set()):
             engine.word_index[word].discard(page_key)
@@ -4108,8 +4325,8 @@ def wiki_health_check() -> str:
 def list_folders() -> str:
     """List all wiki folders with page counts."""
     engine = _get_engine()
-    folders = engine.get_folders()
-    lines = [f"**{len(folders)} folders** · {sum(folders.values())} total pages\n"]
+    folders = _public_folder_counts(engine)
+    lines = [f"**{len(folders)} folders** · {sum(folders.values())} visible pages\n"]
     for f, c in sorted(folders.items()):
         lines.append(f"- **{f}/** — {c} pages")
     return "\n".join(lines)

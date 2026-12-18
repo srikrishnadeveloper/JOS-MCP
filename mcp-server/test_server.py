@@ -196,6 +196,20 @@ Body text
             else:
                 os.environ[k] = v
 
+    unlabeled_tokens = [
+        "ghp_" + "a" * 30,
+        "github_pat_" + "b" * 30,
+        "sk-proj-" + "c" * 30,
+        "ntn_" + "d" * 30,
+        "AIza" + "e" * 35,
+        "xoxb-" + "f" * 20,
+        "AKIA" + "G" * 16,
+    ]
+    redacted_tokens = [sanitize.redact(f"value {token}") for token in unlabeled_tokens]
+    test("unlabeled cloud/token shapes are redacted",
+         all(token not in redacted and "***REDACTED***" in redacted
+             for token, redacted in zip(unlabeled_tokens, redacted_tokens)))
+
     print("\n11. HTTP auth middleware (API key)")
     import logging
     from starlette.applications import Starlette
@@ -352,18 +366,79 @@ Body text
         (wiki / "secrets").mkdir(parents=True)
         (wiki / "topics").mkdir()
         (wiki / "secrets" / "passwords.md").write_text("# Passwords\ncredential material", encoding="utf-8")
+        (wiki / "secrets" / "work").mkdir()
+        (wiki / "secrets" / "work" / "credential-register.md").write_text("# Register\ncredential material nested", encoding="utf-8")
         (wiki / "topics" / "public.md").write_text("# Public\ncredential discussion", encoding="utf-8")
+        secret_title_token = "ghp_" + "a" * 30
+        (wiki / "topics" / "title-secret.md").write_text(
+            "---\ntitle: Token " + secret_title_token + "\n---\nPublic title metadata page",
+            encoding="utf-8",
+        )
+        (wiki / "changelog.md").write_text(
+            "---\ntags: [private]\n---\n## private credential cleanup\n",
+            encoding="utf-8",
+        )
         private_engine = WikiEngine(wiki)
         old_engine = srv._engine
         srv._engine = private_engine
+        old_wiki_dir = srv.WIKI_DIR
+        srv.WIKI_DIR = wiki
         try:
             listing = srv.list_pages()
             read_miss = srv.read_page("credential")
+            read_private = srv.read_page("passwords")
+            fetch_private = srv.fetch("passwords")
+            stats = srv.get_stats()
+            folders_listing = srv.list_folders()
+            people = srv.get_people("credential")
+            title_search = srv.search(secret_title_token)
+            title_read = srv.read_page("title-secret")
+            title_batch = srv.read_pages(["title-secret"])
+            title_graph = srv.get_graph("title-secret")
+            status = asyncio.run(srv.get_status())
         finally:
             srv._engine = old_engine
+            srv.WIKI_DIR = old_wiki_dir
         test("list_pages hides private pages", "passwords" not in listing and "public" in listing, listing)
+        test("nested private folder pages stay hidden", "credential-register" not in listing and "secrets/work" not in listing, listing)
         test("read_page suggestions hide private pages", "passwords" not in read_miss.get("suggestions", []), repr(read_miss))
         test("read_page suggestions keep public pages", "topics/public" in read_miss.get("suggestions", []), repr(read_miss))
+        test("direct private read is indistinguishable from missing",
+             read_private.get("found") is False and "sensitive data" not in read_private.get("summary", "")
+             and "secrets/" not in str(read_private),
+             repr(read_private))
+        test("direct private fetch hides metadata and content",
+             fetch_private.get("title") == "Not found" and "secrets" not in str(fetch_private.get("metadata", {}))
+             and "Passwords" not in str(fetch_private),
+             repr(fetch_private))
+        test("get_stats hides private folders and counts",
+             "**Model-visible pages** | 2 |" in stats and "secrets" not in stats,
+             stats)
+        test("list_folders hides private-only folders", "secrets" not in folders_listing and "topics" in folders_listing, folders_listing)
+        test("get_people broad mentions hide private pages", "passwords" not in people and "secrets" not in people, people)
+        test("status folders hide private-only folders", "secrets" not in str(status["wiki"]["folders"]), repr(status["wiki"]))
+        test("status total counts public pages only", status["wiki"]["total_pages"] == 2, repr(status["wiki"]))
+        recent_files = str(status.get("recent_changes", {}).get("modified_files", []))
+        test("recent files hide private paths", "secrets" not in recent_files and "credential-register" not in recent_files, recent_files)
+        test("private changelog headings hidden", status["recent_changes"]["changelog"] == [], repr(status["recent_changes"]))
+        commit_msg = srv._sanitize_commit_message(
+            "chatgpt: update wiki/secrets/work/credential-register.md",
+            private_engine,
+        )
+        test("git commit metadata hides private paths",
+             "credential-register" not in commit_msg and "secrets" not in commit_msg and "[private" in commit_msg,
+             commit_msg)
+        title_outputs = str(title_search) + str(title_read) + str(title_batch) + str(title_graph) + listing
+        test("secret-shaped public titles are redacted at output boundary",
+             bool(title_search) and secret_title_token not in title_outputs,
+             title_outputs[:500])
+        public_page = private_engine.pages["topics/public"]
+        test("historical private frontmatter blocks time-travel reads",
+             srv._historical_content_is_private("---\nprivate: true\n---\nold secret", public_page),
+             "private marker not honored")
+        test("historical public frontmatter remains readable",
+             not srv._historical_content_is_private("---\ntags: [public]\n---\npublic fact", public_page),
+             "public snapshot incorrectly blocked")
 
     print("\n14. Duplicate stems across folders")
     with tempfile.TemporaryDirectory() as td:
@@ -597,6 +672,63 @@ Body text
     test("write tools are open-world",
          all(byname[n].openWorldHint for n in ("create_page", "update_page") if n in byname))
 
+    tool_byname = {t.name: t for t in wire_tools}
+    search_schema = tool_byname["search"].outputSchema or {}
+    item_ref = search_schema.get("properties", {}).get("results", {}).get("items", {}).get("$ref", "").split("/")[-1]
+    result_schema = search_schema.get("$defs", {}).get(item_ref, {})
+    test("search output schema requires results", search_schema.get("required") == ["results"])
+    test("search result schema requires id/title/url/text",
+         set(result_schema.get("required", [])) == {"id", "title", "url", "text"},
+         str(result_schema.get("required")))
+    test("search result schema exposes optional text snippet", "text" in result_schema.get("properties", {}))
+    fetch_schema = tool_byname["fetch"].outputSchema or {}
+    test("fetch output schema requires connector keys and metadata",
+         set(fetch_schema.get("required", [])) == {"id", "title", "text", "url", "metadata"},
+         str(fetch_schema.get("required")))
+    test("fetch output schema exposes string metadata",
+         fetch_schema.get("properties", {}).get("metadata", {}).get("additionalProperties", {}).get("type") == "string")
+    read_schema = tool_byname["read_page"].outputSchema or {}
+    test("read_page output schema has invariant keys",
+         len(read_schema.get("required", [])) == 17,
+         str(read_schema.get("required")))
+
+    from server import WikiPage as _WikiPage, _page_url as _page_url_for_test
+    import server as srv_url
+    saved_repo = os.environ.get("GITHUB_REPO")
+    saved_branch = os.environ.get("GITHUB_BRANCH")
+    try:
+        os.environ["GITHUB_REPO"] = "owner/wiki"
+        os.environ["GITHUB_BRANCH"] = "feature/wiki docs"
+        unicode_page = _WikiPage(
+            path=WIKI_DIR / "notes café" / "page one.md",
+            stem="page one",
+            folder="notes café",
+            title="Page One",
+            aliases=[], tags=[], content="", body="", size=0,
+            frontmatter={}, wikilinks=[],
+        )
+        canonical = _page_url_for_test(unicode_page)
+        test("citation URL percent-encodes path segments",
+             "notes%20caf%C3%A9/page%20one.md" in canonical and " " not in canonical and "café" not in canonical,
+             canonical)
+        test("citation URL preserves GitHub branch slashes and encodes spaces",
+             "/blob/feature/wiki%20docs/" in canonical,
+             canonical)
+        os.environ["GITHUB_REPO"] = "owner/wiki repo"
+        fallback = _page_url_for_test(unicode_page)
+        test("invalid GitHub repo falls back to stable wiki URL",
+             fallback.startswith("wiki://") and "%20" in fallback,
+             fallback)
+    finally:
+        if saved_repo is None:
+            os.environ.pop("GITHUB_REPO", None)
+        else:
+            os.environ["GITHUB_REPO"] = saved_repo
+        if saved_branch is None:
+            os.environ.pop("GITHUB_BRANCH", None)
+        else:
+            os.environ["GITHUB_BRANCH"] = saved_branch
+
     print("\n22. wiki_health_check tool")
     import server as srv_health
     report = srv_health.wiki_health_check()
@@ -779,7 +911,12 @@ Body text
 
     print("\n30. Input bounds")
     import server as srv_bounds
-    test("oversized query rejected at tool", "error" in srv_bounds.search("x" * 3000))
+    try:
+        srv_bounds.search("x" * 3000)
+        oversized_rejected = False
+    except ValueError as exc:
+        oversized_rejected = "too long" in str(exc)
+    test("oversized query rejected at tool", oversized_rejected)
     eng_b = srv_bounds._get_engine()
     test("engine truncates long queries safely", isinstance(eng_b.search("y" * 5000), list))
     test("word-count flood rejected", eng_b.search(" ".join(f"w{i}" for i in range(100))) == [])
@@ -832,19 +969,19 @@ Body text
         SECRET = "xyzzy-marker-999"
         try:
             r1 = srv_priv.read_page("secret-diary")
-            test("private page body never returned", SECRET not in str(r1) and r1.get("private") is True)
+            test("direct private read is missing-shaped", SECRET not in str(r1) and r1.get("found") is False and r1.get("private") is not True)
             r2 = srv_priv.read_pages(["secret-diary", "public-note"])
-            test("batch read redacts private", SECRET not in " ".join(p["body"] for p in r2["pages"]))
+            test("batch read treats private as skipped", SECRET not in str(r2) and "secret-diary" in r2["skipped"] and len(r2["pages"]) == 1)
             r3 = srv_priv.search("secret diary")
             test("private page absent from search", all("secret" not in x.get("id", "") for x in r3["results"]))
             r4 = srv_priv.search("xyzzy")
             test("content probes find nothing", len(r4["results"]) == 0)
             r5 = srv_priv.resource_page("secret-diary")
-            test("resource redacts private", SECRET not in r5)
+            test("resource treats private as missing", SECRET not in r5 and "not found" in r5)
             lp = srv_priv.list_pages()
             test("private page absent from listing", "secret" not in lp.lower())
             r6 = srv_priv.get_backlinks("secret-diary")
-            test("backlink targets dont leak content", SECRET not in str(r6))
+            test("backlinks treat private target as missing", r6.get("found") is False and SECRET not in str(r6))
         finally:
             srv_priv._engine = old_eng
 
@@ -1044,6 +1181,23 @@ Body text
         test("ambiguous bare stem returns None (fail-safe)", ea.get_page("notes") is None)
         test("qualified people/notes resolves", ea.get_page("people/notes") is not None)
         test("qualified projects/notes resolves", ea.get_page("projects/notes") is not None)
+
+        wb = Path(td) / "wiki-private-ambiguity"
+        (wb / "people").mkdir(parents=True)
+        (wb / "secrets").mkdir()
+        (wb / "people" / "notes.md").write_text("# Public notes")
+        (wb / "secrets" / "notes.md").write_text("# Hidden notes")
+        eb = WikiEngine(wb)
+        import server as srv_ambiguity
+        old_ambiguity_engine = srv_ambiguity._engine
+        srv_ambiguity._engine = eb
+        try:
+            visible_resolution = srv_ambiguity.read_page("notes")
+        finally:
+            srv_ambiguity._engine = old_ambiguity_engine
+        test("private duplicate does not ambiguate public page",
+             visible_resolution.get("found") is True and visible_resolution.get("folder") == "people",
+             repr(visible_resolution))
     src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "server.py")).read()
     test("read_page reports ambiguity explicitly", "is ambiguous" in src)
 
@@ -1162,6 +1316,27 @@ Body text
         else:
             print(f"    eval miss: {_q!r} -> {_top} (expected {_expected})")
     test("search precision@1 eval", _eval_pass == len(_eval_cases), f"{_eval_pass}/{len(_eval_cases)} correct")
+
+    with tempfile.TemporaryDirectory() as td:
+        wiki = Path(td) / "wiki"
+        (wiki / "topics").mkdir(parents=True)
+        (wiki / "topics" / "tamil-voice.md").write_text(
+            "# Tamil Voice\nதமிழ் குரல் செயலாக்கம் hello_world",
+            encoding="utf-8",
+        )
+        (wiki / "topics" / "café-notes.md").write_text("# Café\ncafé notes", encoding="utf-8")
+        (wiki / "topics" / "german-street.md").write_text("# German Street\nDie Straße ist kurz", encoding="utf-8")
+        unicode_engine = WikiEngine(wiki)
+        tamil_results = unicode_engine.search("தமிழ்")
+        cafe_results = unicode_engine.search("café")
+        underscore_results = unicode_engine.search("hello")
+        casefold_results = unicode_engine.search("strasse")
+        test("Tamil search token indexes and retrieves", bool(tamil_results) and tamil_results[0]["page"] == "topics/tamil-voice", repr(tamil_results))
+        test("accented search token indexes and retrieves", bool(cafe_results) and cafe_results[0]["page"] == "topics/café-notes", repr(cafe_results))
+        test("underscore-separated words remain searchable", bool(underscore_results) and underscore_results[0]["page"] == "topics/tamil-voice", repr(underscore_results))
+        test("casefolded Unicode matches keep source-text excerpt offsets",
+             bool(casefold_results) and casefold_results[0]["page"] == "topics/german-street" and "Straße" in casefold_results[0]["excerpt"],
+             repr(casefold_results))
 
     # -- 50. Writer regression pins: schema dates, line-bounded dedup, write lock --
     print("\n50. Writer regression pins (2026-12-18 fixes)")

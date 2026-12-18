@@ -3,3 +3,4 @@
 mcp==1.30.0            # Model Context Protocol — FastMCP server framework (pinned for reproducible deploys)
 httpx==0.29.0          # async HTTP client — used by writer.py for GitHub API
 PyYAML==6.0.2          # safe YAML frontmatter parsing for wiki metadata
+typing-extensions==4.16.0  # TypedDict output contracts; required by Pydantic on Python < 3.12

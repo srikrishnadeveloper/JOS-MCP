@@ -60,6 +60,18 @@ _SECRET_INLINE_RE = re.compile(
     r'(["\']?[^\s,<>|]{4,}["\']?)'
 )
 
+# Common unlabeled credential shapes. Wiki health scans for these at rest;
+# the output firewall must also catch them when they appear inside otherwise public pages.
+_SECRET_VALUE_RES = [
+    re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}\b"),
+    re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b"),
+    re.compile(r"\bntn_[A-Za-z0-9]{20,}\b"),
+    re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"),
+    re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
+]
+
 _CARD_RE = re.compile(r"\b(?:\d[\s-]?){12,18}\d\b")          # 13–19 digit card numbers
 _SSN_RE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
 _PEM_RE = re.compile(
@@ -161,6 +173,8 @@ def redact(text: str) -> str:
         return text or ""
 
     text = _PEM_RE.sub(f"{REDACTED} [private key removed]", text)
+    for token_pattern in _SECRET_VALUE_RES:
+        text = token_pattern.sub(REDACTED, text)
     text = _SECRET_LINE_RE.sub(
         lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", text
     )
@@ -197,7 +211,7 @@ def is_private(page: Any) -> bool:
     folder = (getattr(page, "folder", "") or "").lower()
     if stem in PRIVATE_STEMS:
         return True
-    if folder in PRIVATE_FOLDERS:
+    if folder in PRIVATE_FOLDERS or any(part in PRIVATE_FOLDERS for part in folder.split("/")):
         return True
     return False
 

@@ -14,12 +14,12 @@ Wiki Brain is an [MCP](https://modelcontextprotocol.io/) server that indexes you
 
 ## Features
 
-- **Relevance-ranked search** — IDF weighting (rare terms dominate), prefix expansion ("run" finds "running"), length-normalized phrase matching (big aggregate pages can't drown out focused ones), curated-alias boosting, recency tiebreaks. Results carry line numbers for jumping straight to the match
+- **Unicode-aware relevance-ranked search** — Tamil/non-Latin/accented tokenization, IDF weighting (rare terms dominate), prefix expansion ("run" finds "running"), length-normalized phrase matching (big aggregate pages can't drown out focused ones), curated-alias boosting, recency tiebreaks. Results carry line numbers for jumping straight to the match
 - **Line-windowed reading** — `read_page` supports `offset`/`limit` pagination with exact `next_offset` resume hints, so even 400 KB pages are navigable in clean chunks
 - Page read by name, title, or alias — aliases also rank in search as curated synonyms
 - **Time travel** — `page_history`, `read_page_version`, `page_diff` expose the vault's git history through the tools
 - **Structure navigation** — backlinks, `list_tags`/`pages_by_tag`, `get_graph` export, `suggest_links` for unlinked mentions, `recent_changes` for session orientation
-- Privacy redaction (`sanitize.py`) — passwords, tokens, IDs masked on output; private pages excluded from listings and search
+- Privacy redaction (`sanitize.py`) — labeled and common unlabeled passwords/tokens/IDs masked on output; private pages are excluded from listings, search, metadata aggregates, direct reads, graph/navigation surfaces, and time-travel reads
 - Optional **GitHub-backed writes** for cloud deploy (Render) — atomic renames rewrite inbound wikilinks in the same commit, delete protection blocks removing linked-to pages
 - Folder management (`create_folder`, `delete_folder`, `rename_folder`)
 
@@ -88,7 +88,7 @@ Copy `.env.example` → `.env`:
 | `WIKI_BRAIN_DIR` | No | Defaults to `./wiki` |
 | `GITHUB_TOKEN` | For writes | Fine-grained PAT — see [docs/GITHUB.md](docs/GITHUB.md) |
 | `GITHUB_REPO` | For writes | `owner/repo` e.g. `you/wiki-brain` |
-| `GITHUB_BRANCH` | No | Default `main` |
+| `GITHUB_BRANCH` | No | Override only — the real default branch is auto-detected |
 | `MCP_API_KEY` | Cloud only | Bearer token for Render / ChatGPT |
 | `MCP_ALLOW_QUERY_TOKEN` | No | `1` to also accept `?token=` URL auth (off by default; leaks key into logs) |
 | `MCP_TRANSPORT` | No | `stdio` (local) or `streamable-http` (cloud) |

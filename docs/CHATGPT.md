@@ -83,7 +83,8 @@ The flow is two steps: ChatGPT calls `search(query)` to find pages, then
 `fetch(id)` (using an `id` from the search results) to pull a page's **full
 markdown** so it can display and cite the content. Both tools return their
 payload as `structuredContent` **and** as a JSON-encoded string in the `content`
-array — Wiki Brain does this automatically.
+array — Wiki Brain does this automatically. Their return types are typed, so MCP
+clients also receive precise `outputSchema` contracts for validation.
 
 > If ChatGPT shows search hits but never displays the page content, the server
 > is almost always missing a conforming `fetch` tool (or `search` returns a
@@ -92,7 +93,10 @@ array — Wiki Brain does this automatically.
 
 `url` powers ChatGPT citations. When `GITHUB_REPO` is set, Wiki Brain points it
 at the source markdown on GitHub (`https://github.com/<repo>/blob/<branch>/wiki/...`);
-otherwise it returns a `wiki://` reference.
+otherwise it returns a stable encoded `wiki://` reference. Path segments are
+percent-encoded, GitHub branch whitespace is encoded while branch slashes remain
+usable, and malformed `GITHUB_REPO` values fall back to `wiki://` instead of
+producing misleading citation links.
 
 ## Troubleshooting
 

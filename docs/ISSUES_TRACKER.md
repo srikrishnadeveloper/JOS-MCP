@@ -3,9 +3,23 @@
 **Audit date:** 2026-06-08  
 **Re-audit (pass 2):** 2026-06-08 — full tree rescan (39 files; widgets/images confirmed removed)  
 **Scope:** Every file under `opensource/` — security, bugs, docs drift, dead code, ops gaps  
-**Test baseline:** `python mcp-server/test_server.py` → **217/217 passed**; `python mcp-server/test_notion_sync.py` → **62/62 passed**; `python mcp-server/test_wiki_health.py` → **15/15 passed**
+**Current verification:** `python mcp-server/test_server.py` → **289/289 passed**; `python mcp-server/test_http_integration.py` → **45/45 passed**; `python mcp-server/test_notion_sync.py` → **69/69 passed**; `python mcp-server/test_wiki_health.py` → **17/17 passed**
 
 Use this file to track fixes before a public release. Severity: **CRITICAL** → **INFO**.
+
+## 2026-12-18 protocol/privacy/multilingual remediation pass
+
+Fixed and covered by regression tests:
+
+- **PROTO-003:** `search` and `fetch` now advertise precise typed output contracts. Search result items require `id/title/url/text`; fetch requires `id/title/text/url/metadata`; structured content and JSON-encoded compatibility content still match. Oversized connector queries now fail as tool errors instead of returning a misleading successful empty payload.
+- **PROTO-004:** `read_page` has an invariant 17-key output contract on found, missing, and ambiguous paths, including exact pagination fields. Clients no longer receive optional keys serialized as null merely because a page is missing.
+- **CITE-002:** citation URLs percent-encode wiki path segments and branch whitespace while preserving GitHub branch slashes. Malformed `GITHUB_REPO` values fall back to deterministic `wiki://` references instead of producing misleading canonical links; dynamic default-branch resolution is preserved.
+- **SEC-016:** direct private-page access is now missing-shaped across `fetch`, `read_page`, batch reads, resources, backlinks, link suggestions, graph focus, and time-travel reads. Placeholders no longer confirm sensitive page existence, title, folder, or size.
+- **SEC-017:** metadata privacy is consistent: folder counts, aggregate page/size statistics, recently modified filenames, broad people mentions, and changelog headings describe only model-visible public pages.
+- **SEC-018:** private folder rules are hierarchical, so nested paths such as `secrets/work/...` inherit the sensitive parent boundary. Private duplicates no longer make a uniquely visible public bare stem ambiguous.
+- **SEC-019:** output redaction now catches common unlabeled credential shapes already recognized by wiki-health scanning (GitHub, OpenAI, Notion, Google, Slack, AWS, and JWT-shaped tokens) without exposing token values in tests/logs.
+- **SEARCH-002:** search/index tokenization is Unicode-aware with casefolding and Unicode letter/number/mark categories. Tamil, accented Latin, and underscore-separated words are retrievable instead of invisible to the ASCII-only indexer.
+- **SEC-020:** display metadata now passes output redaction across search/read/list/graph/history surfaces; private page filenames are removed from latest git commit subjects, and operator-oriented `open_questions` excerpts no longer bypass content redaction; historical snapshots carrying private frontmatter are blocked from time-travel reads/diffs.
 
 ## 2026-12-15 remediation pass
 
@@ -462,12 +476,12 @@ Suite: 201/201 main, 62/62 notion, 15/15 health.
 | **Problem** | Inconsistent client headers may cause flaky smoke tests. |
 | **Fix** | Align with FastMCP canonical header; document in `mcp-server/README.md`. |
 
-### PRIV-004 — `get_graph` exposes raw page titles in nodes [OBSOLETE 2026-12-18 — get_graph does not exist in this fork]
+### PRIV-004 — `get_graph` exposes raw page titles in nodes [VERIFIED FIXED 2026-12-18 — display metadata now passes output redaction]
 | Field | Detail |
 |-------|--------|
 | **Files** | `get_graph()` node builder (~986–988) |
 | **Problem** | `label: page.title` is not passed through `sanitize.redact()`. Unusual but titles could contain sensitive strings. |
-| **Fix** | Redact titles or use stem only. |
+| **Fix** | Redact titles or use stem only. Implemented through `_out_text()` display metadata redaction across graph/search/read/list outputs. |
 
 ### PARSE-001 — Frontmatter parser is not real YAML [VERIFIED FIXED 2026-12-17 — hardening pass 2 — PyYAML safe_load, fail-closed]
 | Field | Detail |
@@ -503,7 +517,7 @@ Suite: 201/201 main, 62/62 notion, 15/15 health.
 
 | Detail |
 |--------|
-| May leak deploy machine identity or internal paths via `modified_files` — low risk for personal wiki, note for multi-tenant. |
+| May expose deploy machine identity through git author. Private page paths in `modified_files`, changelog, and latest commit subjects are now filtered/redacted; author visibility remains an operator-design note for multi-tenant deployments. |
 
 ### INFO-005 — Free Render plan cold starts
 
