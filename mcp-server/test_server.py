@@ -739,6 +739,16 @@ Body text
     test("empty batch is explicit", "No page names" in srv_batch.read_pages([])["summary"])
 
 
+    print("\n30. Input bounds")
+    import server as srv_bounds
+    test("oversized query rejected at tool", "error" in srv_bounds.search("x" * 3000))
+    eng_b = srv_bounds._get_engine()
+    test("engine truncates long queries safely", isinstance(eng_b.search("y" * 5000), list))
+    test("word-count flood rejected", eng_b.search(" ".join(f"w{i}" for i in range(100))) == [])
+    test("normal queries unaffected", len(eng_b.search("mongodb")) > 0)
+    test("oversized page names safe", eng_b.get_page("z" * 900) is None)
+
+
 
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)

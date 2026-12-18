@@ -343,8 +343,10 @@ class WikiEngine:
     def search(self, query: str, folder: str = "", limit: int = 10) -> list[dict]:
         self._prune_deleted_pages()
         self._refresh_external_changes()
-        query_lower = query.lower().strip()
+        query_lower = query[:2048].lower().strip()
         query_words = set(re.findall(r"\b[a-z0-9]{2,}\b", query_lower))
+        if len(query_words) > 64:
+            return []
         if not query_words:
             return []
 
@@ -424,7 +426,7 @@ class WikiEngine:
         """Resolve a page by stem, title, alias, or fuzzy match (7-step ladder)."""
         self._prune_deleted_pages()
         self._refresh_external_changes()
-        name_lower = name.lower().strip().strip("/").removesuffix(".md")
+        name_lower = name[:500].lower().strip().strip("/").removesuffix(".md")
         if not name_lower:
             return None
 
@@ -820,6 +822,8 @@ def search(query: str) -> dict[str, Any]:
     Args:
         query: Search terms (e.g., 'task tracker', 'python notes', 'mongodb').
     """
+    if len(query) > 2048:
+        return {"results": [], "error": "query too long (max 2048 characters)"}
     engine = _get_engine()
     raw = engine.search(query)
 
