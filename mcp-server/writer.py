@@ -864,6 +864,15 @@ def _update_meta_on_write(current_fm_text: str, new_body: str) -> str:
     if not isinstance(data, dict):
         data = {}
 
+    # yaml.safe_load auto-converts timestamp-like strings to datetime objects,
+    # and safe_dump re-serializes them space-separated (+00:00) — silently
+    # mutating the format of every timestamp field on the first write after
+    # creation (created_at flipped format while updated_at stayed ISO-Z in the
+    # live test). Normalize back to the canonical ISO-Z string form.
+    for key, value in list(data.items()):
+        if isinstance(value, datetime):
+            data[key] = value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
     data["updated_at"] = now_iso
     data["word_count"] = meta["word_count"]
     data["char_count"] = meta["char_count"]
