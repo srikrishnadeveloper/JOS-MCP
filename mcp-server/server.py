@@ -661,44 +661,85 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
         return response
 
 
-class BodyLimitMiddleware(BaseHTTPMiddleware):
-    """Reject oversize MCP POST bodies when the client declares their length."""
+class BodyLimitMiddleware:
+    """Reject oversize MCP POST bodies — pure ASGI, no BaseHTTPMiddleware.
+
+    BaseHTTPMiddleware cannot replay a consumed request body downstream in
+    starlette >= 1.x: reading request.stream() in dispatch() marks the stream
+    consumed and the downstream app receives an EMPTY body no matter what
+    receive channel the replacement Request carries (verified empirically —
+    every JSON-RPC POST to /mcp failed with 'parse error at char 0'). Pure
+    ASGI middleware owns the receive channel directly, so the buffered body
+    replays exactly once and subsequent polls return empty terminal chunks
+    rather than a spurious disconnect that downstream would read as an abort.
+    """
 
     def __init__(self, app, max_bytes: int = 2 * 1024 * 1024):
-        super().__init__(app)
+        self.app = app
         self.max_bytes = max_bytes
 
-    async def dispatch(self, request: Request, call_next):
-        if not (self.max_bytes > 0 and request.method == "POST" and request.url.path.startswith(("/mcp", "/messages"))):
-            return await call_next(request)
+    async def _reject(self, send, status: int, message: str) -> None:
+        import json as _json
+        payload = _json.dumps({"error": message}).encode()
+        await send({
+            "type": "http.response.start",
+            "status": status,
+            "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(payload)).encode())],
+        })
+        await send({"type": "http.response.body", "body": payload})
 
+    async def __call__(self, scope, receive, send):
+        if (
+            scope["type"] != "http"
+            or self.max_bytes <= 0
+            or scope.get("method") != "POST"
+            or not scope.get("path", "").startswith(("/mcp", "/messages"))
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        headers = dict(scope.get("headers") or [])
         try:
-            declared = int(request.headers.get("content-length", "0") or "0")
+            declared = int((headers.get(b"content-length") or b"0").decode() or "0")
         except ValueError:
             declared = 0
         if declared > self.max_bytes:
-            return JSONResponse({"error": "Request body too large"}, status_code=413)
+            await self._reject(send, 413, "Request body too large")
+            return
 
         # Chunked or otherwise undeclared bodies must be bounded while they are
-        # read, not trusted because no Content-Length header was supplied. The
-        # MCP limit is small (2 MiB by default), so buffering the accepted body
-        # here is bounded and lets downstream handlers consume it normally.
+        # read, not trusted because no Content-Length header was supplied.
         body = bytearray()
-        async for chunk in request.stream():
-            if len(body) + len(chunk) > self.max_bytes:
-                return JSONResponse({"error": "Request body too large"}, status_code=413)
-            body.extend(chunk)
+        disconnected = False
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                disconnected = True
+                break
+            if message["type"] != "http.request":
+                continue
+            body.extend(message.get("body", b""))
+            if len(body) > self.max_bytes:
+                await self._reject(send, 413, "Request body too large")
+                return
+            if not message.get("more_body"):
+                break
 
         sent = False
 
-        async def receive():
+        async def replay_receive():
             nonlocal sent
             if not sent:
                 sent = True
                 return {"type": "http.request", "body": bytes(body), "more_body": False}
-            return {"type": "http.disconnect"}
+            # After the replayed body, delegate to the ORIGINAL channel: the
+            # streamable-http response is a long-lived SSE stream whose response
+            # task polls receive() for client disconnects. Spinning out empty
+            # terminal chunks instead crashes the SSE task group — and a
+            # fabricated disconnect would read as a client abort.
+            return await receive()
 
-        return await call_next(Request(request.scope, receive))
+        await self.app(scope, replay_receive, send)
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):

@@ -271,17 +271,51 @@ Body text
         return _Request(scope, receive)
 
     async def exercise_chunked_limit():
-        middleware = srv.BodyLimitMiddleware(limited_inner, 10)
-        seen = []
-        async def call_next(req):
-            seen.append(await req.body())
-            return _JR({"ok": True})
-        small = await middleware.dispatch(await chunked_body_request([b"abc", b"def"]), call_next)
-        large = await middleware.dispatch(await chunked_body_request([b"abcdef", b"ghijkl"]), call_next)
-        return small.status_code, large.status_code, seen
+        # pure-ASGI harness: drive the middleware's __call__ directly and
+        # capture what the downstream app sees through the replayed receive.
+        async def downstream(scope, receive, send):
+            body = bytearray()
+            while True:
+                msg = await receive()
+                if msg["type"] != "http.request":
+                    break
+                body.extend(msg.get("body", b""))
+                if not msg.get("more_body"):
+                    break
+            seen.append(bytes(body))
+            payload = b'{"ok": true}'
+            await send({"type": "http.response.start", "status": 200,
+                        "headers": [(b"content-type", b"application/json")]})
+            await send({"type": "http.response.body", "body": payload})
 
-    small_status, large_status, chunked_seen = asyncio.run(exercise_chunked_limit())
-    test("body limit accepts chunked request at actual size", small_status == 200 and chunked_seen == [b"abcdef"])
+        async def run(chunks):
+            scope = {
+                "type": "http", "method": "POST", "path": "/mcp", "headers": [],
+                "query_string": b"", "server": ("test", 80), "scheme": "http", "client": ("test", 1),
+            }
+            sent_i = 0
+            async def receive():
+                nonlocal sent_i
+                if sent_i < len(chunks):
+                    chunk = chunks[sent_i]
+                    sent_i += 1
+                    return {"type": "http.request", "body": chunk, "more_body": sent_i < len(chunks)}
+                return {"type": "http.request", "body": b"", "more_body": False}
+            statuses = []
+            async def send(message):
+                if message["type"] == "http.response.start":
+                    statuses.append(message["status"])
+            middleware = srv.BodyLimitMiddleware(downstream, 10)
+            await middleware(scope, receive, send)
+            return statuses[0]
+
+        small = await run([b"abc", b"def"])
+        large = await run([b"abcdef", b"ghijkl"])
+        return small, large
+
+    seen = []
+    small_status, large_status = asyncio.run(exercise_chunked_limit())
+    test("body limit accepts chunked request at actual size", small_status == 200 and seen == [b"abcdef"], repr((small_status, seen)))
     test("body limit rejects oversize chunked request", large_status == 413)
 
     async def writer_client_reuse():
@@ -757,6 +791,26 @@ Body text
     test("warning guides the fix", "Create the target pages" in w_bad)
     test("valid links silent", srv_lw._broken_links_warning(eng_lw, "x [[mongodb]] y") == "")
     test("no links silent", srv_lw._broken_links_warning(eng_lw, "plain prose") == "")
+
+
+    print("\n32. BodyLimitMiddleware body replay (the HTTP-transport killer)")
+    import server as srv_mw
+    from starlette.applications import Starlette
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    async def _echo(request):
+        body = await request.body()
+        return JSONResponse({"len": len(body)})
+
+    _app = Starlette(routes=[Route("/mcp", _echo, methods=["POST"]), Route("/other", _echo, methods=["POST"])])
+    _app.add_middleware(srv_mw.BodyLimitMiddleware)
+    _client = TestClient(_app)
+    r_ok = _client.post("/mcp", content=b'{"jsonrpc":"2.0"}')
+    test("body reaches downstream on /mcp", r_ok.json()["len"] == len(b'{"jsonrpc":"2.0"}'), repr(r_ok.json()))
+    test("oversize rejected with 413", _client.post("/mcp", content=b"x" * (3 * 1024 * 1024)).status_code == 413)
+    test("non-mcp paths unaffected", _client.post("/other", content=b"abc").json()["len"] == 3)
 
 
 
