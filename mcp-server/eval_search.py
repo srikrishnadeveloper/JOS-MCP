@@ -31,6 +31,14 @@ CASES = [
     ("react mongodb stack", "task-tracker", "top3"),
     ("changelog history", "changelog", "top3"),
     ("wiki index", "index", "top3"),
+    # natural-language hard cases, calibrated unambiguous against the enriched vault
+    # (2026-12-19 — ambiguous probes deliberately excluded: "indexing advice"
+    # honestly matches both the indexing-cautious person and the database page)
+    ("my friend from college", "jordan-friend", "top1"),
+    ("editor preferences", "preferences", "top1"),
+    ("dark mode", "preferences", "top1"),
+    ("what database does the task tracker use", "mongodb", "top1"),
+    ("who is alex", "profile", "top1"),
 ]
 
 
