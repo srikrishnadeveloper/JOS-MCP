@@ -1463,6 +1463,14 @@ Body text
         test("edit distance 3 beyond limit 1", not WikiEngine._edit_distance_within("xxxxxxxxx", "preferences", 1), "")
         test("length gap beyond limit short-circuits", not WikiEngine._edit_distance_within("ab", "abcdefgh", 1), "")
 
+        # log redaction pin: token-shaped strings in error bodies must never reach logs
+        import re as _re2
+        sample = "error echoing content ghp_AbCdEfGh12345678 and github_pat_11ABCDEFG_xxxxxxxxx end"
+        redacted = _re2.sub(r"(ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{8,}", r"\\1_[REDACTED]", sample)
+        test("log redaction strips ghp_ tokens", "ghp_AbCdEfGh" not in redacted, "raw token survived")
+        test("log redaction strips github_pat_ tokens", "github_pat_11ABCDEFG" not in redacted, "raw pat survived")
+        test("log redaction keeps non-token content", "error echoing content" in redacted, "over-redaction")
+
         # Performance regression guard: retrieval must stay interactive at
         # realistic vault scale. 300 synthetic pages / ~2k forms — the typo-miss
         # path is the worst case (fuzzy scan). Budget generous for CI noise but

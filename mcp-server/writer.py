@@ -92,7 +92,14 @@ def _github_api_error(method: str, path: str, response: httpx.Response) -> GitHu
     since you read it — re-read and retry' is an actionable retry instruction.
     Response bodies stay in server logs only (they can echo request content).
     """
-    log.warning("GitHub %s %s failed: %s %s", method, path, response.status_code, response.text[:500])
+    # Server-log redaction (ported from private-vault hardening 2026-12-19):
+    # error bodies can echo request content — including provider-shaped tokens
+    # if a caller ever pastes one into page content. Logs must never become a
+    # secret store.
+    body = response.text[:500]
+    import re as _re
+    body = _re.sub(r"(ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{8,}", r"\1_[REDACTED]", body)
+    log.warning("GitHub %s %s failed: %s %s", method, path, response.status_code, body)
     status = response.status_code
     base = f"GitHub {method} failed with status {status}"
     if status == 409:
