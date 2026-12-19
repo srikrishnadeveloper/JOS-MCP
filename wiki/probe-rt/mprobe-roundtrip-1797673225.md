@@ -1,10 +1,10 @@
 ---
 created_at: '2026-12-19T09:40:51Z'
-updated_at: '2026-12-19T09:41:19Z'
+updated_at: '2026-12-19T09:41:22Z'
 created: 2026-12-19
 updated: '2026-12-19'
 word_count: 10
-char_count: 79
+char_count: 80
 heading_count: 2
 summary: ROUNDTRIPMARKER-ALPHA batch-updated.
 ---
@@ -12,7 +12,8 @@ ROUNDTRIPMARKER-ALPHA batch-updated.
 
 
 ## SectionA
-alpha content
+
+alpha REPLACED
 
 ## SectionB
 bravo content
