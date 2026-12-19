@@ -17,7 +17,7 @@ name: Write Round-Trip
 
 on:
   schedule:
-    - cron: "53 3 * * *" # daily 02:37 UTC
+    - cron: "53 3 * * *" # daily 03:53 UTC
   workflow_dispatch:
 
 permissions:
