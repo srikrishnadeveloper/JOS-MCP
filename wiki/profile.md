@@ -1,6 +1,6 @@
 ---
 title: Profile
-aliases: [Overview, Zephyrine]
+aliases: [Overview, Zephyrine, contact, contact information, reach Alex, hire]
 tags: [personal, identity, demo]
 created: 2026-06-08
 updated: 2026-06-08

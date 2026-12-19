@@ -1,6 +1,6 @@
 ---
 title: Wiki Brain
-aliases: [wiki brain project, mcp wiki]
+aliases: [wiki brain project, mcp wiki, how the search works, search ranking, retrieval]
 tags: [project, python, mcp, demo]
 created: 2026-06-08
 updated: 2026-06-08
