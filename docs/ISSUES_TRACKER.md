@@ -567,7 +567,7 @@ Suite: 201/201 main, 62/62 notion, 15/15 health.
 |--------|
 | Consider adding `docs/ISSUES_TRACKER.md` under Docs section for contributors. |
 
-### INFO-013 — Render blueprint deploy succeeds without `MCP_API_KEY`
+### INFO-013 — Render blueprint deploy succeeds without `MCP_API_KEY` [VERIFIED FIXED 2026-12-19 — blueprint now uses generateValue:true so every deploy gets a strong random key by default]
 
 | Detail |
 |--------|

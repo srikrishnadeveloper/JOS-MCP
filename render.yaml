@@ -11,8 +11,13 @@ services:
         value: streamable-http
       - key: PORT
         value: "8000"
+      # Auto-generated at deploy time: sync:false alone left the key unset,
+      # and an operator clicking through the blueprint got a service that
+      # either refuses to start (fail-closed) or worse. generateValue gives
+      # every deploy a strong random key by default; the operator reads it
+      # once from the Render dashboard and stores it in their client config.
       - key: MCP_API_KEY
-        sync: false
+        generateValue: true
       - key: GITHUB_TOKEN
         sync: false
       - key: GITHUB_REPO
