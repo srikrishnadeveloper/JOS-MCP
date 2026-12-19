@@ -49,6 +49,16 @@ CASES = [
     # mandating an order would be overfitting.
     ("prefrences", "preferences", "top3"),
     ("jordn", "jordan-friend", "top3"),
+    # evaluator-style natural questions, calibrated 2026-12-19 against the
+    # enriched vault: profile is the correct answer for person-level queries,
+    # not a lazy fallback — it is the only page that names languages, contact
+    # and hiring signals. Subject-focused phrasings must land on the subject.
+    ("what programming languages does alex know", "profile", "top1"),
+    ("how can I hire alex", "profile", "top1"),
+    ("what are alex's career goals", "career-goals", "top1"),
+    ("contact information", "profile", "top1"),
+    ("how does search ranking work", "wiki-brain", "top1"),
+    ("the task tracker's schema designer", "task-tracker", "top1"),
 ]
 
 
