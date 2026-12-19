@@ -808,6 +808,20 @@ class WikiEngine:
             if hits:
                 scores[stem] += 4.0 * hits
 
+        # Boost: question-type awareness. A "who" question asks about a person —
+        # standard entity-type-aware retrieval; the wiki's folder structure
+        # already encodes entity types, so person pages (the people/ folder,
+        # plus the owner profile page) get a modest boost. Without it, "who
+        # designed the schema" ranked the database notes above the person who
+        # designed it, because the object of the question out-frequencies the
+        # subject across the corpus. Kept modest (3.0): it tips ties toward the
+        # person, it does not overpower direct evidence.
+        if "who" in query_words:
+            for stem in list(scores.keys()):
+                page = self.pages.get(stem)
+                if page and (page.folder.lower() == "people" or stem == "profile"):
+                    scores[stem] += 3.0
+
         # Boost: exact phrase match in body (only for candidates), normalized by
         # document length — a phrase hit in a 2 KB curated page is far more
         # significant than the same hit in a 200 KB transcript archive, because

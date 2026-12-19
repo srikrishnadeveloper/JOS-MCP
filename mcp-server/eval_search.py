@@ -39,6 +39,7 @@ CASES = [
     ("dark mode", "preferences", "top1"),
     ("what database does the task tracker use", "mongodb", "top1"),
     ("who is alex", "profile", "top1"),
+    ("who designed the schema", "jordan-friend", "top1"),
 ]
 
 
