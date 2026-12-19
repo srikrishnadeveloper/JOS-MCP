@@ -109,6 +109,19 @@ def main() -> bool:
         test("acknowledged overlap suppressed", not pair_ab, messages(dup_warnings))
         test("unacknowledged overlap still warns", pair_cd, messages(dup_warnings))
 
+    # inline-code span awareness: backticked [[links]] are documentation of the
+    # syntax, not graph edges (pinned 2026-12-19 — the checker used to flag
+    # example syntax as broken links)
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "real.md").write_text("# Real\nlinks to [[other]]\n")
+        (root / "other.md").write_text("# Other\nshows the syntax: `[[real]]` and a real link back to [[real]]\n")
+        (root / "docs.md").write_text("# Docs\nexample `[[nonexistent-example]]` must not error\n")
+        pages, issues, _stats = wiki_health.scan_wiki(root)
+        broken = [i for i in issues if "broken wikilink" in i.message]
+        test("backticked example links are not graph edges", len(broken) == 0, [i.message for i in broken])
+        test("real links still validated", not any("nonexistent-example" in i.message for i in issues), "leak")
+
     print(f"\n{'=' * 60}")
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed")
     print("=" * 60)

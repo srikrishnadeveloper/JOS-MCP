@@ -100,7 +100,13 @@ def _extract_wikilinks(body: str) -> list[str]:
             continue
         if not in_fence:
             out_lines.append(line)
-    return [m.group(1).strip() for m in WIKILINK_RE.finditer("\n".join(out_lines))]
+    # Inline code spans are examples, not graph edges — a documentation page
+    # must be able to show the `[[link]]` syntax itself without the checker
+    # treating it as a real edge (found when documenting anchor syntax 2026-12-19).
+    import re as _re
+    joined = "\n".join(out_lines)
+    joined = _re.sub(r"`[^`\n]*`", lambda m: " " * len(m.group(0)), joined)
+    return [m.group(1).strip() for m in WIKILINK_RE.finditer(joined)]
 
 
 def scan_wiki(root: Path) -> tuple[list[PageInfo], list[Issue], dict[str, int]]:
