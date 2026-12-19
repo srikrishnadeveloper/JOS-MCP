@@ -15,6 +15,9 @@ Demo projects for Wiki Brain search and linking tests.
 ### [[task-tracker]]
 Full-stack task manager — React + Express + MongoDB demo.
 
+### [[wiki-brain-project|Wiki Brain]]
+The personal-knowledge MCP server this vault demonstrates — Python + FastMCP.
+
 ## Planned
 
 - Notes API (documented under [[courses]])

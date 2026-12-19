@@ -61,7 +61,7 @@ def main():
     engine = WikiEngine(WIKI_DIR)
     n = len(engine.pages)
     test("Wiki directory exists", WIKI_DIR.exists())
-    test("Pages loaded", n == 11, f"got {n}")
+    test("Pages loaded", n == 14, f"got {n}")
     test("Word index built", len(engine.word_index) > 50, f"got {len(engine.word_index)} words")
     test("Name map built", len(engine.name_map) > 15, f"got {len(engine.name_map)} entries")
 

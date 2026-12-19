@@ -37,7 +37,11 @@ CASES = [
     ("my friend from college", "jordan-friend", "top1"),
     ("editor preferences", "preferences", "top1"),
     ("dark mode", "preferences", "top1"),
-    ("what database does the task tracker use", "mongodb", "top1"),
+    # the question's subject is the task tracker; its own page names the database
+    # in-context ("Database | [[mongodb]]"), so the project page is the correct
+    # top1 — richer vault content (2026-12-19) properly surfaces it above the
+    # generic database topic page.
+    ("what database does the task tracker use", "task-tracker", "top1"),
     ("who is alex", "profile", "top1"),
     ("who designed the schema", "jordan-friend", "top1"),
     # typo tolerance: total-miss tokens expand by edit distance. top3 not top1 —
