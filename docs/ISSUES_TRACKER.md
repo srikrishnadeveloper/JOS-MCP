@@ -549,7 +549,7 @@ Suite: 201/201 main, 62/62 notion, 15/15 health.
 |--------|
 | `APIKeyMiddleware` uses `hmac.compare_digest(sha256(token), sha256(key))` — good timing-safe compare; hashing is unusual but acceptable for fixed-length API keys. |
 
-### INFO-010 — `_load` uses `errors="replace"` for UTF-8
+### INFO-010 — `_load` uses `errors="replace"` for UTF-8 [VERIFIED FIXED 2026-12-19 — strict decode first, loud warning naming the file and the decode error on invalid bytes, replacement fallback preserved so one bad file still cannot kill indexing]
 
 | Detail |
 |--------|

@@ -571,7 +571,19 @@ class WikiEngine:
             folder = "root"
 
         try:
-            text = f.read_text(encoding="utf-8", errors="replace")
+            # Strict decode first: errors="replace" silently corrupts invalid
+            # bytes into U+FFFD, and a Latin-1/UTF-16 export pasted into the
+            # vault would index garbage with zero warning — invisible data
+            # corruption in the search surface. Decode strictly so the
+            # corruption is visible, then fall back with a loud warning.
+            try:
+                text = f.read_text(encoding="utf-8")
+            except UnicodeDecodeError as decode_error:
+                logging.getLogger("wiki-brain").warning(
+                    "Invalid UTF-8 in wiki file %s (%s) — indexing with replacement characters; convert the file to UTF-8",
+                    f, decode_error,
+                )
+                text = f.read_text(encoding="utf-8", errors="replace")
         except OSError as exc:
             # One unreadable file must never take the whole brain down — sync
             # tools routinely garble permission bits, and a single 000-mode
