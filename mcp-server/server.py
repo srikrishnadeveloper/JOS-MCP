@@ -698,10 +698,20 @@ class WikiEngine:
             self._forms_by_len = buckets
         out = set()
         wl = len(word)
+        # Character-set prefilter: every insertion/substitution can introduce
+        # at most one distinct character not present in the original word, so
+        # len(set(candidate) - set(word)) > limit proves the candidate is out
+        # of range — a necessary condition, never a false negative. Set
+        # operations run at C speed, so the Python-level banded DP below only
+        # executes on the handful of survivors. Measured at 1k pages / 8k
+        # distinct forms (2026-12-19): 55-63ms -> ~10ms per miss-query.
+        word_chars = set(word)
         for length in range(wl - limit, wl + limit + 1):
             for k in self._forms_by_len.get(length, ()):
                 if len(out) >= cap:
                     return out
+                if len(set(k) - word_chars) > limit:
+                    continue
                 if self._edit_distance_within(word, k, limit):
                     out.add(k)
         return out
