@@ -366,6 +366,12 @@ SEARCH_EXCERPT_LEN = 300
 
 # Wikilink syntax in markdown: [[mongodb]] or [[profile|Alex]]
 _WIKILINK_RE = re.compile(r"\[\[([^\]\|#]+?)(?:\#[^\]\|]+)?(?:\|[^\]]+)?\]\]")
+# Anchor-capturing variant: matches ONLY links with display text after the pipe.
+# [[profile|Alex Dev]] is an authorial naming declaration — the wiki's own link
+# graph asserting what the target page IS CALLED. That is a stronger relevance
+# signal than any body-text frequency, and it is free: authors write it for
+# readability, never for search.
+_WIKILINK_ANCHOR_RE = re.compile(r"\[\[([^\]\|#]+?)(?:\#[^\]\|]+)?\|([^\]]+)\]\]")
 
 
 _WORD_TOKEN_RE = unicode_regex.compile(r"[\p{L}\p{N}\p{M}\u200c\u200d]+")
@@ -384,13 +390,9 @@ def _word_tokens(text: str) -> list[str]:
     return [token for token in _WORD_TOKEN_RE.findall(text.casefold()) if len(token) >= 2]
 
 
-def _extract_wikilinks(body: str) -> list[str]:
-    """All wikilink targets in a body, ignoring fenced code blocks.
-
-    A [[link]] inside ```examples is documentation ABOUT syntax, not a graph
-    edge — scanning it produced phantom backlinks, false broken-link reports,
-    and wrong rewrite targets on rename.
-    """
+def _fence_filtered(body: str) -> str:
+    """Body with fenced code blocks removed — a [[link]] inside ```examples is
+    documentation ABOUT syntax, not a graph edge."""
     out_lines: list[str] = []
     in_fence = False
     fence_marker = ""
@@ -406,7 +408,21 @@ def _extract_wikilinks(body: str) -> list[str]:
             continue
         if not in_fence:
             out_lines.append(line)
-    return [m.group(1).strip() for m in _WIKILINK_RE.finditer("\n".join(out_lines))]
+    return "\n".join(out_lines)
+
+
+def _extract_wikilinks(body: str) -> list[str]:
+    """All wikilink targets in a body, ignoring fenced code blocks.
+
+    Scanning fences produced phantom backlinks, false broken-link reports,
+    and wrong rewrite targets on rename.
+    """
+    return [m.group(1).strip() for m in _WIKILINK_RE.finditer(_fence_filtered(body))]
+
+
+def _extract_wikilink_anchors(body: str) -> list[tuple[str, str]]:
+    """(target, anchor) pairs for links carrying display text, fences ignored."""
+    return [(m.group(1).strip(), m.group(2).strip()) for m in _WIKILINK_ANCHOR_RE.finditer(_fence_filtered(body))]
 
 
 def _casefold_index(text: str) -> tuple[str, list[int]]:
@@ -453,6 +469,7 @@ class WikiEngine:
         self.word_index: dict[str, set] = defaultdict(set)     # inverted index: word -> unique page keys
         self.stem_words: dict[str, set] = {}                   # per-page title/tag tokens (search boost)
         self.backlinks: dict[str, set] = defaultdict(set)      # target page key -> keys of pages linking to it
+        self.anchor_words: dict[str, set] = defaultdict(set)   # target page key -> word tokens of inbound display anchors
         self._load()
 
     @staticmethod
@@ -510,6 +527,18 @@ class WikiEngine:
                 if resolved and resolved != source_key:
                     backlinks[resolved].add(source_key)
         self.backlinks = backlinks
+
+        # Anchor-authority map: target stem -> word tokens of every display-text
+        # anchor pointing at it across the vault. Rebuilt here because it inverts
+        # the same edge set as backlinks and must stay consistent through renames.
+        anchor_words: dict[str, set] = defaultdict(set)
+        for source_key, page in self.pages.items():
+            body = page.body if hasattr(page, "body") else ""
+            for target, anchor in _extract_wikilink_anchors(body):
+                resolved = self._resolve_name(target)
+                if resolved and resolved != source_key:
+                    anchor_words[resolved].update(_word_tokens(anchor))
+        self.anchor_words = anchor_words
 
     def _resolve_name(self, name: str) -> str | None:
         """Resolve a wikilink target or page name to its unique internal key."""
@@ -763,6 +792,21 @@ class WikiEngine:
             hits = sum(1 for w in query_words if len(w) >= 3 and w in alias_words)
             if hits:
                 scores[stem] += 6.0 * hits
+
+        # Boost: query words matching inbound anchor text. When authors write
+        # [[profile|Alex Dev]] they are naming the target — the wiki's own link
+        # graph declaring what a page is called. Without this, a canonical
+        # entity page loses its own name to pages that merely mention the entity
+        # often (observed live: "who is alex" ranked a tooling notes page above
+        # the profile because enriched pages mentioned Alex more times).
+        # Weighted below curated aliases (6.0) since anchors are written for
+        # readability, not curation — but far above raw body frequency.
+        for stem, words in self.anchor_words.items():
+            if stem not in scores or not words:
+                continue
+            hits = sum(1 for w in query_words if len(w) >= 3 and w in words)
+            if hits:
+                scores[stem] += 4.0 * hits
 
         # Boost: exact phrase match in body (only for candidates), normalized by
         # document length — a phrase hit in a 2 KB curated page is far more

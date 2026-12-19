@@ -1411,6 +1411,31 @@ Body text
             print(f"    eval miss: {_q!r} -> {_top} (expected {_expected})")
     test("search precision@1 eval", _eval_pass == len(_eval_cases), f"{_eval_pass}/{len(_eval_cases)} correct")
 
+    print("\n49b. Anchor-authority ranking")
+    # [[target|Display Name]] is an authorial naming declaration — the canonical
+    # page must win its own name even when other pages mention the entity more
+    # often. Observed live 2026-12-19: enriching the demo wiki made "who is alex"
+    # rank a tooling notes page above the profile purely on mention frequency.
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        aw = Path(td) / "wiki"
+        aw.mkdir()
+        (aw / "canonical.md").write_text("# Canonical Person\n\nA short page.\n")
+        (aw / "mentions.md").write_text("# Busy Notes\n\n" + "the person appears often. " * 30 + "\nLinking properly: [[canonical|Person Name]] for details.\n")
+        (aw / "other.md").write_text("# Other\n\nSee [[canonical|Person Name]] too.\n")
+        ea = WikiEngine(aw)
+        ra = ea.search("person name", limit=1)
+        test("anchor-named canonical page wins its own name", ra and ra[0]["page"] == "canonical", str([r["page"] for r in ra]))
+        # anchor-free vault: mention-frequency can still win — anchors are the differentiator
+        (aw / "mentions.md").write_text("# Busy Notes\n\n" + "the person appears often. " * 30 + "\n")
+        (aw / "other.md").write_text("# Other\n\nplain text\n")
+        eb = WikiEngine(aw)
+        test("anchor-free vault yields empty authority map", not dict(eb.anchor_words), str(dict(eb.anchor_words)))
+        # fence isolation: anchors inside code fences are documentation, not graph edges
+        (aw / "other.md").write_text("# Other\n\n```\n[[canonical|Person Name]] inside fence\n```\n")
+        ec = WikiEngine(aw)
+        test("fenced anchors excluded from authority map", "canonical" not in dict(ec.anchor_words) or not ec.anchor_words.get("canonical"), str(dict(ec.anchor_words)))
+
     with tempfile.TemporaryDirectory() as td:
         wiki = Path(td) / "wiki"
         (wiki / "topics").mkdir(parents=True)
