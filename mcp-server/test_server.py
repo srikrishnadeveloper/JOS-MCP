@@ -1463,6 +1463,14 @@ Body text
         test("edit distance 3 beyond limit 1", not WikiEngine._edit_distance_within("xxxxxxxxx", "preferences", 1), "")
         test("length gap beyond limit short-circuits", not WikiEngine._edit_distance_within("ab", "abcdefgh", 1), "")
 
+        # tag filter: cross-cutting metadata constraint combines with content query
+        (tw / "tagged.md").write_text("# Tagged\npython notes here\n---\n" if False else "---\ntitle: Tagged\ntags: [topic]\n---\n# Tagged\npython notes here\n")
+        et2 = WikiEngine(tw)
+        rg = et2.search("python", tag="topic", limit=5)
+        test("tag filter narrows to tagged pages", rg and all("topic" in [t.lower() for t in r.get("tags", [])] for r in rg), str([(r["page"], r.get("tags")) for r in rg]))
+        rn = et2.search("python", tag="no-such-tag", limit=5)
+        test("impossible tag yields zero results", not rn, str(len(rn)))
+
     with tempfile.TemporaryDirectory() as td:
         wiki = Path(td) / "wiki"
         (wiki / "topics").mkdir(parents=True)

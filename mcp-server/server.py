@@ -759,7 +759,7 @@ class WikiEngine:
 
     # --- Search ---
 
-    def search(self, query: str, folder: str = "", limit: int = 10) -> list[dict]:
+    def search(self, query: str, folder: str = "", limit: int = 10, tag: str = "") -> list[dict]:
         self._prune_deleted_pages()
         self._refresh_external_changes()
         query_lower = query[:2048].casefold().strip()
@@ -891,6 +891,17 @@ class WikiEngine:
             scores = {
                 s: sc for s, sc in scores.items()
                 if s in self.pages and self.pages[s].folder.lower() == folder_lower
+            }
+
+        # Filter by tag — tags are the wiki's structured cross-cutting metadata:
+        # a folder can only partition, but "person" or "hackathon" span folders.
+        # Without this, combining a content query with a tag constraint required
+        # client-side intersection of full result sets.
+        if tag:
+            tag_lower = tag.lower().strip()
+            scores = {
+                s: sc for s, sc in scores.items()
+                if s in self.pages and tag_lower in [str(t).strip().lower() for t in self.pages[s].tags]
             }
 
         # Tiebreak: exact score ties are common (every boost saturates
