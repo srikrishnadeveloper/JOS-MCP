@@ -930,8 +930,14 @@ class WikiEngine:
         # ways in three processes). Python sorts are stable, so ordering the
         # input by page key first makes the chain fully deterministic.
         by_key = sorted(scores.items(), key=lambda x: x[0])
+        # Quantize the sort key: mathematically-equal scores accumulate in
+        # hash-randomized set-iteration order, so float noise (~1e-16) can
+        # untie them differently per process — defeating the deterministic
+        # chain below. Rounding to 9 decimals makes noise-level differences
+        # exact ties again, resolved by recency then key. Real score gaps in
+        # this engine are always >= 0.01, far above the quantum.
         by_recency = sorted(by_key, key=_recency_key, reverse=True)
-        ranked = sorted(by_recency, key=lambda x: -x[1])[:limit]
+        ranked = sorted(by_recency, key=lambda x: -round(x[1], 9))[:limit]
 
         results = []
         for stem, score in ranked:
