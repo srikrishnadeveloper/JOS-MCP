@@ -40,6 +40,11 @@ CASES = [
     ("what database does the task tracker use", "mongodb", "top1"),
     ("who is alex", "profile", "top1"),
     ("who designed the schema", "jordan-friend", "top1"),
+    # typo tolerance: total-miss tokens expand by edit distance. top3 not top1 —
+    # fuzzy-only evidence produces genuine ties among containing pages, and
+    # mandating an order would be overfitting.
+    ("prefrences", "preferences", "top3"),
+    ("jordn", "jordan-friend", "top3"),
 ]
 
 

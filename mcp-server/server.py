@@ -652,6 +652,45 @@ class WikiEngine:
                 break
         return out
 
+    @staticmethod
+    def _edit_distance_within(a: str, b: str, limit: int) -> bool:
+        """True if Levenshtein(a, b) <= limit, with early termination. Banded
+        DP — rows beyond `limit` from the diagonal can't reach the threshold."""
+        if abs(len(a) - len(b)) > limit:
+            return False
+        prev = list(range(len(b) + 1))
+        for i, ca in enumerate(a, 1):
+            cur = [i] + [0] * len(b)
+            row_min = i
+            for j, cb in enumerate(b, 1):
+                cur[j] = min(
+                    prev[j] + 1,
+                    cur[j - 1] + 1,
+                    prev[j - 1] + (ca != cb),
+                )
+                row_min = min(row_min, cur[j])
+            if row_min > limit:
+                return False
+            prev = cur
+        return prev[len(b)] <= limit
+
+    def _fuzzy_index_matches(self, word: str, cap: int = 8) -> set:
+        """Indexed words within edit distance 1 of `word` (2 for words of 7+
+        letters — longer words tolerate more typo noise). Only consulted when a
+        query token matches NOTHING exact or prefix — a total miss is either a
+        typo or a word the wiki doesn't contain, and this recovers the typo
+        case. Capped tight: corrections are guesses, not evidence."""
+        if len(word) < 4:
+            return set()
+        limit = 1 if len(word) < 7 else 2
+        out = set()
+        for k in self.word_index.keys():
+            if abs(len(k) - len(word)) <= limit and self._edit_distance_within(word, k, limit):
+                out.add(k)
+                if len(out) >= cap:
+                    break
+        return out
+
     def _deindex_key(self, page_key: str) -> None:
         """Remove one page from all indexes (used before re-indexing or pruning)."""
         self.pages.pop(page_key, None)
@@ -748,6 +787,15 @@ class WikiEngine:
             indexed_forms = {word}
             if len(word) >= 3:
                 indexed_forms |= self._prefix_index_matches(word)
+            # Typo tolerance: only when the token is a total miss — no exact
+            # form, no prefix expansion. Without this, "prefrences" or "jordn"
+            # returned literally zero results even though the vault holds the
+            # answer. Never consulted for correctly-spelled tokens, so it
+            # cannot dilute exact-match rankings.
+            fuzzy_forms: set[str] = set()
+            if not any(self.word_index.get(f) for f in indexed_forms):
+                fuzzy_forms = self._fuzzy_index_matches(word)
+                indexed_forms |= fuzzy_forms
             df: set = set()
             for form in indexed_forms:
                 df |= self.word_index.get(form, set())
@@ -759,8 +807,9 @@ class WikiEngine:
             best_per_page: dict[str, float] = defaultdict(float)
             for form in indexed_forms:
                 exact = form == word
+                tier = 2.0 if exact else (1.0 if form in fuzzy_forms else 1.5)
                 for stem in self.word_index.get(form, set()):
-                    val = (2.0 if exact else 1.5) * idf
+                    val = tier * idf
                     if val > best_per_page[stem]:
                         best_per_page[stem] = val
             for stem, val in best_per_page.items():
@@ -862,7 +911,15 @@ class WikiEngine:
                         return str(val)
             return ""
 
-        by_recency = sorted(scores.items(), key=_recency_key, reverse=True)
+        # Deterministic tiebreak chain: score, then recency, then page key.
+        # Without the page-key floor, equal-scored/equal-recency pages fall back
+        # to insertion order — which is SET iteration order, hash-randomized per
+        # process: identical queries reshuffled across server restarts (observed
+        # live: the same fuzzy query ordered five tied pages three different
+        # ways in three processes). Python sorts are stable, so ordering the
+        # input by page key first makes the chain fully deterministic.
+        by_key = sorted(scores.items(), key=lambda x: x[0])
+        by_recency = sorted(by_key, key=_recency_key, reverse=True)
         ranked = sorted(by_recency, key=lambda x: -x[1])[:limit]
 
         results = []
