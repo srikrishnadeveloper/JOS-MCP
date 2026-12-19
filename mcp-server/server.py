@@ -684,6 +684,12 @@ class WikiEngine:
         case. Capped tight: corrections are guesses, not evidence."""
         if len(word) < 4:
             return set()
+        # Numeric identifiers are never fuzzy-corrected: a one-digit difference
+        # is a different entity (year, phone fragment, id), not a typo, so the
+        # correction would inject false evidence. Ported from the private fork's
+        # measured retrieval review.
+        if word.isdigit():
+            return set()
         limit = 1 if len(word) < 7 else 2
         # Length-bucketed scan: edit distance > limit is impossible when the
         # length gap exceeds limit, so only buckets within ±limit can match.

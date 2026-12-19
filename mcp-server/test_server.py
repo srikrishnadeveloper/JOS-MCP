@@ -1479,6 +1479,13 @@ Body text
         test("edit distance 1 within limit 1", WikiEngine._edit_distance_within("prefrences", "preferences", 1), "")
         test("edit distance 3 beyond limit 1", not WikiEngine._edit_distance_within("xxxxxxxxx", "preferences", 1), "")
         test("length gap beyond limit short-circuits", not WikiEngine._edit_distance_within("ab", "abcdefgh", 1), "")
+        # numeric identifiers are never fuzzy-corrected: a one-digit difference is
+        # a different entity (year/id/phone), not a typo — correcting it injects
+        # false evidence
+        _eng_scratch = object.__new__(WikiEngine)
+        _eng_scratch._forms_by_len = None
+        _eng_scratch.word_index = {"2023": {"x"}, "2025": {"y"}}
+        test("digit tokens return no corrections even with distance-1 forms indexed", _eng_scratch._fuzzy_index_matches("2024") == set(), str(_eng_scratch._fuzzy_index_matches("2024")))
 
         # Prefilter never-false-negative invariant: the character-set prefilter
         # in _fuzzy_index_matches may only reject candidates that are PROVABLY
