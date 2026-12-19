@@ -66,8 +66,45 @@ def main():
     for score, q, tops in rows:
         mark = {1.0: "PASS", 0.5: "half", 0.0: "MISS"}[score]
         print(f"  {mark}  {q!r}: {tops[:3]}")
+
+    # Generative invariants — zero-curation regression gates that scale with the
+    # vault: every alias an author wrote and every anchor-text a linker wrote is
+    # a naming declaration, and the engine must retrieve the named page for it.
+    # Unlike the curated cases above, these grow automatically as the demo wiki
+    # grows, so broad ranking regressions surface without hand-written cases.
+    alias_pass = alias_total = 0
+    for stem, page in eng.pages.items():
+        for alias in getattr(page, "aliases", []) or []:
+            if not isinstance(alias, str) or len(alias.strip()) < 3:
+                continue
+            alias_total += 1
+            rs = eng.search(alias, limit=3)
+            if any(r["page"] == stem or r["page"].endswith("/" + stem) for r in rs):
+                alias_pass += 1
+            else:
+                print(f"  MISS  alias {alias!r} did not retrieve {stem}: {[r['page'] for r in rs]}")
+    anchor_pass = anchor_total = 0
+    for source_key, page in eng.pages.items():
+        body = getattr(page, "body", "")
+        for target, anchor in server._extract_wikilink_anchors(body):
+            if len(anchor.strip()) < 4:
+                continue
+            resolved = eng._resolve_name(target)
+            if not resolved or resolved == source_key:
+                continue
+            anchor_total += 1
+            rs = eng.search(anchor, limit=3)
+            if any(r["page"] == resolved or r["page"].endswith("/" + resolved) for r in rs):
+                anchor_pass += 1
+            else:
+                print(f"  MISS  anchor {anchor!r} did not retrieve {resolved}: {[r['page'] for r in rs]}")
+    alias_rate = alias_pass / max(alias_total, 1)
+    anchor_rate = anchor_pass / max(anchor_total, 1)
+    print(f"\nGENERATIVE: aliases {alias_pass}/{alias_total}, anchors {anchor_pass}/{anchor_total}")
+    invariant_ok = alias_rate >= 0.95 and anchor_rate >= 0.90
+
     print(f"\nEVAL: mean {mean:.2f} over {total} cases ({'PASS' if mean >= 0.70 else 'FAIL'})")
-    sys.exit(0 if mean >= 0.70 else 1)
+    sys.exit(0 if mean >= 0.70 and invariant_ok else 1)
 
 
 if __name__ == "__main__":
