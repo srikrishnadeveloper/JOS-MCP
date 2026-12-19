@@ -792,6 +792,31 @@ class WikiEngine:
         query_words = set(_word_tokens(query_lower))
         if len(query_words) > 64:
             return []
+        # English function words carry no retrieval evidence. The statistical
+        # high-df filter below can't catch them in small vaults (a word in 5 of
+        # 14 pages is under threshold), so the classic Lucene stopword set
+        # handles the invariant core. Latin-script only by construction —
+        # Tamil/abugida tokens are never in this list.
+        _EN_STOP = {
+            'a', 'an', 'and', 'are', 'as', 'at', 'be', 'but', 'by', 'for',
+            'if', 'in', 'into', 'is', 'it', 'no', 'not', 'of', 'on', 'or',
+            'such', 'that', 'the', 'their', 'then', 'there', 'these', 'they',
+            'this', 'to', 'was', 'will', 'with', 'what', 'when', 'where',
+            'who', 'whom', 'how', 'why', 'which', 'does', 'do', 'did', 'has',
+            'have', 'had', 'i', 'you', 'he', 'she', 'we', 'me', 'him', 'her',
+            'us', 'them', 'my', 'your', 'his', 'its', 'our', 'can', 'could',
+            'would', 'should', 'than', 'so', 'too', 'very', 'just', 'about',
+        }
+        original_query_words = list(query_words)
+        evidence_words = [w for w in query_words if w not in _EN_STOP]
+        # Question words are stripped from EVIDENCE but the question-type
+        # awareness below still sees the originals. If nothing but function
+        # words remains there is literally no evidence to retrieve with —
+        # returning noise here is worse than returning nothing.
+        if not evidence_words:
+            return []
+        query_words = evidence_words
+
         if not query_words:
             return []
 
@@ -826,6 +851,20 @@ class WikiEngine:
             for form in indexed_forms:
                 df |= self.word_index.get(form, set())
             idf = math.log(1 + total_docs / max(len(df), 1))
+            # Functional-stopword filter: a token indexed in most of the vault
+            # discriminates nothing regardless of its dictionary meaning —
+            # 'what is the' probes returned confident-looking noise because even
+            # weak per-word evidence accumulates across enough pages. Beyond the
+            # 60% df threshold the token contributes nothing at all; phrase,
+            # title and alias boosts below still apply, so a page genuinely
+            # ABOUT the phrase survives. Verified 2026-12-19: stopword-only
+            # queries return nothing, mixed queries lose only the noise.
+            # …but only with statistical significance: in tiny vaults (a new
+            # adopter's first pages, or fixture-scale test vaults) a 60%-df
+            # token is still real evidence — the owner wrote those few pages
+            # deliberately. Four fixture regressions proved it 2026-12-19.
+            if len(df) >= 10 and len(df) / total_docs > 0.6:
+                continue
             # Per-word scoring takes the BEST single form per page, never the sum:
             # big aggregate pages carry many inflected forms and would otherwise
             # outscore the exact-match page by volume — exact (2.0) must always
@@ -891,7 +930,7 @@ class WikiEngine:
         # designed it, because the object of the question out-frequencies the
         # subject across the corpus. Kept modest (3.0): it tips ties toward the
         # person, it does not overpower direct evidence.
-        if "who" in query_words:
+        if "who" in original_query_words:
             for stem in list(scores.keys()):
                 page = self.pages.get(stem)
                 if page and (page.folder.lower() == "people" or stem == "profile"):

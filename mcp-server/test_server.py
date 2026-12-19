@@ -1454,6 +1454,21 @@ Body text
         # short tokens never fuzzy-expand (noise guard): 'abc' matches nothing, stays nothing
         rs = et.search("abc", limit=3)
         test("sub-4-char tokens never fuzzy-expand", not rs, str([r["page"] for r in rs]))
+
+        # stopword discipline: pure function-word queries carry zero evidence
+        # and must return nothing — noise here is worse than no answer. Mixed
+        # queries lose only the noise, never the signal.
+        rw = et.search("what is the", limit=3)
+        test("stopword-only query returns nothing", not rw, str([r["page"] for r in rw]))
+        rw2 = et.search("what are the preferences", limit=3)
+        test("mixed query still finds the evidence page", rw2 and any(r["page"] == "preferences" for r in rw2), str([r["page"] for r in rw2]))
+        # who-awareness survives stopword stripping: the question-type signal
+        # reads ORIGINAL tokens even though 'who' carries no retrieval evidence
+        (tw / "people").mkdir(exist_ok=True)
+        (tw / "people" / "casey-friend.md").write_text("# Casey\nA person who works on editor tooling and themes.\n")
+        et2 = WikiEngine(tw)
+        rw3 = et2.search("who works on editor tooling", limit=3)
+        test("who-question prefers the person page", rw3 and rw3[0]["page"] == "people/casey-friend", str([r["page"] for r in rw3]))
         # determinism: identical queries in one engine return identical ordering —
         # the cross-process set-iteration shuffle is pinned by the eval harness,
         # here we pin the tiebreak chain itself: tied scores order by page key.
