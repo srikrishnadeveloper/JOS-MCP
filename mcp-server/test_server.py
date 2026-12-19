@@ -1854,6 +1854,40 @@ Body text
         w._last_tip_at = _time_mod.monotonic() - 200
         _r = asyncio.run(w.get_file("wiki/x.md"))
         test("get_file expired floor not consulted", _r is None and st["branch_calls"] == 1, f"calls={st['branch_calls']}")
+
+        # DELETE recovery must bypass the freshness floor — the floor IS the
+        # pre-delete commit, so reading through it resurrects the file whose
+        # absence we are verifying, and recovery could never fire within the
+        # 120s window (found by the private-fork parity port, 2026-12-19).
+        def _fake_delete_writer():
+            w = _GW.__new__(_GW)
+            w.branch = "main"
+            w.base = "https://api.github.com/repos/x/y"
+            w.headers = {}
+            w._write_locks = {}
+            w._last_tip_sha = "floorsha456"   # pre-delete tip, still fresh
+            w._last_tip_at = _time_mod.monotonic()
+            async def fake_api(method, url, params=None, **kw):
+                if method == "DELETE":
+                    return _FakeResp(503, text="boom")   # ambiguous — but the delete LANDED
+                if method == "GET" and "/contents/" in url:
+                    ref = (params or {}).get("ref", "")
+                    if ref == "floorsha456":
+                        # the floor still serves the file — it was deleted AFTER this commit
+                        return _FakeResp(200, {"content": _b64.b64encode(b"old content").decode(), "sha": "sha1"})
+                    return _FakeResp(404, text="nf")     # branch truth: file is gone
+                return _FakeResp(404, text="nf")
+            w._api = fake_api
+            async def fake_client():
+                return None
+            w._http_client = fake_client
+            return w
+
+        try:
+            _r = asyncio.run(_fake_delete_writer().delete_file("wiki/x.md", "m", "sha1"))
+            test("delete recovery bypasses floor-resurrection, recovers landed delete", _r.get("recovered") is True, repr(_r)[:80])
+        except _GWE as _e:
+            test("delete recovery bypasses floor-resurrection, recovers landed delete", False, f"raised: {_e}")
     finally:
         _wmod.asyncio.sleep = _orig_sleep
 

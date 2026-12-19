@@ -303,7 +303,7 @@ class GitHubWriter:
     #        when updating or deleting, or GitHub rejects the change.
     # -------------------------------------------------------------------
 
-    async def get_file(self, path: str) -> tuple[str, str] | None:
+    async def get_file(self, path: str, use_floor: bool = True) -> tuple[str, str] | None:
         """Fetch file text + SHA. SHA is required for updates/deletes (optimistic locking).
 
         Staleness rule: a branch-ref 404 within seconds of our own write is
@@ -323,7 +323,7 @@ class GitHubWriter:
             timeout=20,
         )
         floor = self._last_tip_sha
-        floor_fresh = bool(floor) and (time.monotonic() - self._last_tip_at) < 120
+        floor_fresh = use_floor and bool(floor) and (time.monotonic() - self._last_tip_at) < 120
         if r.status_code == 404 and floor_fresh:
             for attempt in range(4):
                 fr = await self._api("GET", f"{self.base}/contents/{path}",
@@ -570,7 +570,7 @@ class GitHubWriter:
         except GitHubWriteError:
             # transport exhausted — the delete may have landed server-side.
             # Recovery is exact: the file either exists or it does not.
-            probe = await self.get_file(path)
+            probe = await self.get_file(path, use_floor=False)
             if probe is None:
                 log.warning("[writer] DELETE %s transport-failed but file verified absent — recovered as success", path)
                 return {"recovered": True}
@@ -579,7 +579,7 @@ class GitHubWriter:
             if r.status_code in (409, 422) or r.status_code >= 500:
                 # possibly our own first attempt landing before a retried one —
                 # absence verification disambiguates from a genuine conflict
-                probe = await self.get_file(path)
+                probe = await self.get_file(path, use_floor=False)
                 if probe is None:
                     log.warning("[writer] DELETE %s failed %s but file verified absent — recovered as success", path, r.status_code)
                     return {"recovered": True}
