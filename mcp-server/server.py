@@ -2247,10 +2247,22 @@ def suggest_links(name: str, limit: int = 10) -> dict[str, Any]:
             if candidate in existing:
                 break
             if re.search(r"(?<![\w])" + re.escape(candidate) + r"(?![\w])", prose):
+                # Confidence tiers: multi-word candidates ("device setup") are
+                # near-unambiguous references — nobody writes that phrase
+                # without meaning the thing. Single-word candidates ("drive",
+                # "courses") collide with ordinary English; capitalization in
+                # the source is the proper-noun signal that separates "uses
+                # React" from "uses react" — the tool output must carry the
+                # distinction honestly rather than present all matches equal.
+                multiword = " " in candidate
+                original_case = "\n".join(body_lines)
+                capitalized = bool(re.search(r"(?<![\w])" + re.escape(candidate.capitalize()) + r"(?![\w])", original_case))
+                confidence = "high" if multiword else ("medium" if capitalized else "low")
                 suggestions.append({
                     "target": other.stem if other.folder == "root" else f"{other.folder}/{other.stem}",
                     "title": _out_text(other.title),
                     "matched": _out_text(candidate),
+                    "confidence": confidence,
                 })
                 break
         if len(suggestions) >= limit:
@@ -2258,9 +2270,12 @@ def suggest_links(name: str, limit: int = 10) -> dict[str, Any]:
 
     summary = (
         f"{len(suggestions)} unlinked mention(s) in `{page.stem}`. "
-        "Link only genuine narrative mentions — a name inside a table row that "
-        "summarizes another page's contents is descriptive, not a navigation "
-        "dead-end; over-linking makes the graph noisier, not richer."
+        "Confidence: high = multi-word phrase (near-unambiguous), medium = "
+        "single word capitalized in source (proper-noun usage), low = single "
+        "common word — verify low-confidence matches against context before "
+        "linking. Link only genuine narrative mentions — a name inside a table "
+        "row that summarizes another page's contents is descriptive, not a "
+        "navigation dead-end; over-linking makes the graph noisier, not richer."
         if suggestions else f"No unlinked mentions found in `{page.stem}`."
     )
     return {"page": page.stem, "suggestions": suggestions, "summary": summary}
