@@ -748,7 +748,9 @@ Body text
     report = srv_health.wiki_health_check()
     test("report contains the summary line", "Wiki health:" in report)
     test("report counts pages", "pages" in report and "wikilinks" in report)
-    test("demo markers surfaced (expected in demo wiki)", "demo marker" in report)
+    # The bundled demo wiki carries a .demo-vault marker file, so demo-marker
+    # warnings are legitimately silenced there — the noise was the bug.
+    test("demo markers silenced in the marker-bearing demo wiki", "demo marker" not in report)
     test("report passes through redaction boundary", isinstance(report, str) and len(report) < 12000)
 
     # refresh_wiki: without write credentials the tool must degrade gracefully —
