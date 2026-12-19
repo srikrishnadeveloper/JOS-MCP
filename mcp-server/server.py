@@ -467,6 +467,7 @@ class WikiEngine:
         self.pages: dict[str, WikiPage] = {}                   # unique page key (folder/stem) -> page
         self.name_map: dict[str, str] = {}                     # lowercase name/alias -> unique page key
         self.word_index: dict[str, set] = defaultdict(set)     # inverted index: word -> unique page keys
+        self._forms_by_len: dict[int, list] | None = None          # lazy length-bucketed form cache for fuzzy scan
         self.stem_words: dict[str, set] = {}                   # per-page title/tag tokens (search boost)
         self.backlinks: dict[str, set] = defaultdict(set)      # target page key -> keys of pages linking to it
         self.anchor_words: dict[str, set] = defaultdict(set)   # target page key -> word tokens of inbound display anchors
@@ -635,6 +636,7 @@ class WikiEngine:
 
         for w in words | important_words:
             self.word_index[w].add(page_key)
+        self._forms_by_len = None
 
     def _prefix_index_matches(self, prefix: str, cap: int = 40) -> set:
         """Indexed words starting with `prefix`, found by bisecting the sorted
@@ -683,12 +685,25 @@ class WikiEngine:
         if len(word) < 4:
             return set()
         limit = 1 if len(word) < 7 else 2
+        # Length-bucketed scan: edit distance > limit is impossible when the
+        # length gap exceeds limit, so only buckets within ±limit can match.
+        # Scanning every indexed form cost ~30ms per miss-query at 4k forms
+        # (measured 2026-12-19) and scales linearly with vault size; buckets
+        # cut it by the length-spread factor. Cache invalidated on any index
+        # mutation; rebuilt once per mutation batch, not per query.
+        if self._forms_by_len is None:
+            buckets: dict[int, list] = defaultdict(list)
+            for k in self.word_index.keys():
+                buckets[len(k)].append(k)
+            self._forms_by_len = buckets
         out = set()
-        for k in self.word_index.keys():
-            if abs(len(k) - len(word)) <= limit and self._edit_distance_within(word, k, limit):
-                out.add(k)
+        wl = len(word)
+        for length in range(wl - limit, wl + limit + 1):
+            for k in self._forms_by_len.get(length, ()):
                 if len(out) >= cap:
-                    break
+                    return out
+                if self._edit_distance_within(word, k, limit):
+                    out.add(k)
         return out
 
     def _deindex_key(self, page_key: str) -> None:
@@ -703,6 +718,7 @@ class WikiEngine:
                 stems.discard(page_key)
                 if not stems:
                     self.word_index.pop(word, None)
+        self._forms_by_len = None
 
     def _refresh_external_changes(self) -> None:
         """Pick up new/modified wiki files edited outside this process.
@@ -3298,6 +3314,7 @@ def _index_page_in_engine(engine: WikiEngine, page: WikiPage) -> None:
     engine.stem_words[page_key] = important
     for word in words | important:
         engine.word_index[word].add(page_key)
+    engine._forms_by_len = None
 
 
 def _deindex_page_in_engine(engine: WikiEngine, page: WikiPage) -> None:
@@ -3320,6 +3337,7 @@ def _deindex_page_in_engine(engine: WikiEngine, page: WikiPage) -> None:
             engine.word_index[word].discard(page_key)
             if not engine.word_index[word]:
                 engine.word_index.pop(word, None)
+    engine._forms_by_len = None
 
 
 def _broken_links_warning(engine: WikiEngine, content: str, self_key: str = "") -> str:
