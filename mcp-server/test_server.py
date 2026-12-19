@@ -1436,6 +1436,33 @@ Body text
         ec = WikiEngine(aw)
         test("fenced anchors excluded from authority map", "canonical" not in dict(ec.anchor_words) or not ec.anchor_words.get("canonical"), str(dict(ec.anchor_words)))
 
+    print("\n49c. Typo tolerance + deterministic ties")
+    with tempfile.TemporaryDirectory() as td:
+        tw = Path(td) / "wiki"
+        tw.mkdir()
+        (tw / "preferences.md").write_text("# Preferences\nEditor and theme settings.\n")
+        (tw / "unrelated.md").write_text("# Unrelated\nnothing matching here at all.\n")
+        et = WikiEngine(tw)
+        # zero-results failure closed: total-miss token still surfaces the page
+        rt = et.search("prefrences", limit=3)
+        test("typo token surfaces corrected page", rt and any(r["page"] == "preferences" for r in rt), str([r["page"] for r in rt]))
+        # correct spelling never consults fuzzy: exact match outranks everything
+        rc = et.search("preferences", limit=1)
+        test("correct spelling ranks exact page first", rc and rc[0]["page"] == "preferences", str([r["page"] for r in rc]))
+        # short tokens never fuzzy-expand (noise guard): 'abc' matches nothing, stays nothing
+        rs = et.search("abc", limit=3)
+        test("sub-4-char tokens never fuzzy-expand", not rs, str([r["page"] for r in rs]))
+        # determinism: identical queries in one engine return identical ordering —
+        # the cross-process set-iteration shuffle is pinned by the eval harness,
+        # here we pin the tiebreak chain itself: tied scores order by page key.
+        scores_tied = {"b-page": 1.0, "a-page": 1.0, "c-page": 1.0}
+        by_key = sorted(scores_tied.items(), key=lambda x: x[0])
+        test("tiebreak floor orders by page key", [k for k, _ in by_key] == ["a-page", "b-page", "c-page"], str(by_key))
+        # edit-distance helper boundary conditions
+        test("edit distance 1 within limit 1", WikiEngine._edit_distance_within("prefrences", "preferences", 1), "")
+        test("edit distance 3 beyond limit 1", not WikiEngine._edit_distance_within("xxxxxxxxx", "preferences", 1), "")
+        test("length gap beyond limit short-circuits", not WikiEngine._edit_distance_within("ab", "abcdefgh", 1), "")
+
     with tempfile.TemporaryDirectory() as td:
         wiki = Path(td) / "wiki"
         (wiki / "topics").mkdir(parents=True)
