@@ -1465,6 +1465,37 @@ Body text
         test("edit distance 3 beyond limit 1", not WikiEngine._edit_distance_within("xxxxxxxxx", "preferences", 1), "")
         test("length gap beyond limit short-circuits", not WikiEngine._edit_distance_within("ab", "abcdefgh", 1), "")
 
+        # Prefilter never-false-negative invariant: the character-set prefilter
+        # in _fuzzy_index_matches may only reject candidates that are PROVABLY
+        # beyond the edit-distance limit. Brute-force pin: random within-distance
+        # mutations must always survive the set-difference check.
+        import random as _rinv
+        _rinv.seed(42)
+        def prefilter_rejects(word, cand, limit):
+            return len(set(cand) - set(word)) > limit
+        violations = 0
+        alpha = "abcdefghij"
+        for _trial in range(300):
+            w = "".join(_rinv.choice(alpha) for _ in range(_rinv.randint(4, 9)))
+            for limit in (1, 2):
+                for _ in range(10):
+                    c = list(w)
+                    for _ in range(limit):
+                        op = _rinv.choice(["sub", "ins", "del"])
+                        if not c:
+                            break
+                        pos = _rinv.randrange(len(c))
+                        if op == "sub":
+                            c[pos] = _rinv.choice(alpha)
+                        elif op == "ins":
+                            c.insert(pos, _rinv.choice(alpha))
+                        elif len(c) > 1:
+                            c.pop(pos)
+                    cand = "".join(c)
+                    if WikiEngine._edit_distance_within(w, cand, limit) and prefilter_rejects(w, cand, limit):
+                        violations += 1
+        test("prefilter never rejects a true within-distance match (brute force)", violations == 0, f"{violations} violations")
+
         # log redaction pin: token-shaped strings in error bodies must never reach logs
         import re as _re2
         sample = "error echoing content ghp_AbCdEfGh12345678 and github_pat_11ABCDEFG_xxxxxxxxx end"
