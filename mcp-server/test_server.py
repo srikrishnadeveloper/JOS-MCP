@@ -1463,6 +1463,34 @@ Body text
         test("edit distance 3 beyond limit 1", not WikiEngine._edit_distance_within("xxxxxxxxx", "preferences", 1), "")
         test("length gap beyond limit short-circuits", not WikiEngine._edit_distance_within("ab", "abcdefgh", 1), "")
 
+        # Performance regression guard: retrieval must stay interactive at
+        # realistic vault scale. 300 synthetic pages / ~2k forms — the typo-miss
+        # path is the worst case (fuzzy scan). Budget generous for CI noise but
+        # catches algorithmic regressions (an accidental O(pages x forms) scan
+        # blows past it 10x).
+        import time as _pt
+        import tempfile as _tf3
+        from pathlib import Path as _P3
+        big = _P3(_tf3.mkdtemp()) / "scalevault"
+        big.mkdir(parents=True)
+        import random as _rnd
+        _rnd.seed(7)
+        vocab = ["w" + str(i) + "x" for i in range(800)]
+        for i in range(300):
+            bodyw = " ".join(_rnd.choice(vocab) for _ in range(200))
+            (big / f"p{i:03d}.md").write_text(f"# P{i}\n{bodyw}\n")
+        eb = WikiEngine(big)
+        t0 = _pt.perf_counter()
+        for _ in range(10):
+            eb.search("w999999x zzqqmm", limit=5)  # total-miss tokens — worst case
+        dt = (_pt.perf_counter() - t0) / 10 * 1000
+        test("fuzzy-miss search stays interactive at 300-page scale", dt < 150, f"{dt:.0f}ms per query")
+        t0 = _pt.perf_counter()
+        for _ in range(10):
+            eb.search("w1x w2x", limit=5)  # exact hits — common path
+        dt2 = (_pt.perf_counter() - t0) / 10 * 1000
+        test("exact search fast at scale", dt2 < 50, f"{dt2:.0f}ms per query")
+
         # tag filter: cross-cutting metadata constraint combines with content query
         (tw / "tagged.md").write_text("# Tagged\npython notes here\n---\n" if False else "---\ntitle: Tagged\ntags: [topic]\n---\n# Tagged\npython notes here\n")
         et2 = WikiEngine(tw)
