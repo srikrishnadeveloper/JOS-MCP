@@ -10,4 +10,4 @@ summary: Sibling links to mprobe-roundtrip-1797673225.
 wikilinks:
 - mprobe-roundtrip-1797673225
 ---
-Sibling links to [[mprobe-roundtrip-1797673225-renamed]].
+Sibling links to [[mprobe-roundtrip-1797673225]].
