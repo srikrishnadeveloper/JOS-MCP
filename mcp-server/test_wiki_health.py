@@ -122,6 +122,17 @@ def main() -> bool:
         test("backticked example links are not graph edges", len(broken) == 0, [i.message for i in broken])
         test("real links still validated", not any("nonexistent-example" in i.message for i in issues), "leak")
 
+    # .demo-vault marker gates demo-marker warnings: private vaults still catch
+    # leaks, the bundled demo vault is quiet (mutation-verified both directions)
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "x.md").write_text("# X\nmentions alex dev\n")
+        _p, iss1, _s = wiki_health.scan_wiki(root)
+        test("demo markers flagged in private-style vault", any("demo marker" in i.message for i in iss1), "not flagged")
+        (root / ".demo-vault").write_text("")
+        _p2, iss2, _s2 = wiki_health.scan_wiki(root)
+        test("demo vault marker silences the warning", not any("demo marker" in i.message for i in iss2), "still flagged")
+
     print(f"\n{'=' * 60}")
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed")
     print("=" * 60)

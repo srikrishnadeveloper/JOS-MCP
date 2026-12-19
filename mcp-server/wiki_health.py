@@ -151,7 +151,12 @@ def scan_wiki(root: Path) -> tuple[list[PageInfo], list[Issue], dict[str, int]]:
                 issues.append(Issue("error", rel, f"contains possible {secret_name}; redact it before publishing"))
 
         lowered = body.lower()
-        scan_demo_markers = path.name not in {"changelog.md", "log.md"}
+        # Demo-marker warnings exist to catch demo content leaking into a
+        # PRIVATE vault — but the bundled demo wiki is supposed to contain them,
+        # so every health run on it emitted pure noise. The demo wiki carries a
+        # `.demo-vault` marker file that legitimately silences the check.
+        demo_vault = (root / ".demo-vault").exists()
+        scan_demo_markers = path.name not in {"changelog.md", "log.md"} and not demo_vault
         for marker in DEMO_MARKERS if scan_demo_markers else ():
             if marker in lowered:
                 issues.append(Issue("warning", rel, f"contains demo marker {marker!r}"))
