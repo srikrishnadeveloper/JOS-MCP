@@ -14,7 +14,7 @@ Wiki Brain is an [MCP](https://modelcontextprotocol.io/) server that indexes you
 
 ## Features
 
-- **Unicode-aware relevance-ranked search** — Tamil/non-Latin/accented tokenization, IDF weighting (rare terms dominate), prefix expansion ("run" finds "running"), length-normalized phrase matching (big aggregate pages can't drown out focused ones), curated-alias boosting, recency tiebreaks. Results carry line numbers for jumping straight to the match
+- **Unicode-aware relevance-ranked search** — Tamil/non-Latin/accented tokenization, IDF weighting (rare terms dominate), prefix expansion ("run" finds "running"), typo tolerance (a total-miss token like "prefrences" still finds the page, exact matches never diluted), question-type awareness ("who" questions prefer people), length-normalized phrase matching (big aggregate pages can't drown out focused ones), curated-alias boosting, deterministic tiebreaks (identical results across restarts — verified across hash seeds). Results carry line numbers for jumping straight to the match. Search quality is gate-kept by a curated eval plus generative invariants over every alias and link anchor in the vault — CI fails if retrieval regresses
 - **Line-windowed reading** — `read_page` supports `offset`/`limit` pagination with exact `next_offset` resume hints, so even 400 KB pages are navigable in clean chunks
 - Page read by name, title, or alias — aliases also rank in search as curated synonyms
 - **Time travel** — `page_history`, `read_page_version`, `page_diff` expose the vault's git history through the tools
@@ -179,6 +179,17 @@ Write integrity: folder renames/deletes and page renames are **atomic** (one
 commit — a failure mid-way never leaves the wiki split). Renaming a page
 rewrites inbound `[[wikilinks]]` in the same commit; deleting a linked page
 requires `force`. Empty or drastically shrinking writes are refused.
+
+Ambiguous-write recovery: when a write's response is lost to a network failure
+or conflict, the write may still have landed server-side — reporting failure
+then silently diverges memory from GitHub while telling the user it failed.
+The writer verifies content-exact presence (or absence, for deletes) through
+replica lag and recovers landed writes as success; genuine conflicts still
+raise. A freshness floor protects reads immediately after writes from hitting
+pre-write replicas. The whole write path is verified daily in CI by a
+credentialed wire round-trip against the live GitHub API (create → update →
+append → rename → meta → delete across every tool surface), isolated to a
+scratch branch so probes never touch real content.
 
 Time-travel: the wiki is git-backed, so `page_history` lists a page's commits
 `read_page_version` reads it at any commit, and `page_diff` shows exactly what changed — agents can answer "what did
