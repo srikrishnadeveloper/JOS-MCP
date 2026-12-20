@@ -336,10 +336,15 @@ def _start_rehydrate_thread() -> None:
 
 
 _hydrated = _hydrate_wiki_from_github()
-WIKI_DIR = _hydrated if _hydrated is not None else Path(os.environ.get(
-    "WIKI_BRAIN_DIR",
-    str(_REPO_ROOT / "wiki"),  # override to point at your own vault
-))
+# An empty WIKI_BRAIN_DIR (the value .env.example ships) is NOT a valid
+# override: os.environ.get returns the empty string — the default only
+# applies when the var is absent — and Path("") resolves to ".", indexing
+# the entire repository (README, docs, CLAUDE.md) as if it were the vault
+# and doubling every citation path (wiki/wiki/...). Treat blank as unset.
+_wiki_env = os.environ.get("WIKI_BRAIN_DIR", "").strip()
+WIKI_DIR = _hydrated if _hydrated is not None else (
+    Path(_wiki_env) if _wiki_env else _REPO_ROOT / "wiki"
+)
 if _hydrated is not None:
     _WIKI_SOURCE = "hydrated"
 elif _demo_fingerprint(WIKI_DIR):
@@ -1627,6 +1632,12 @@ def _page_url(page: "WikiPage") -> str:
     rel = f"{page.stem}.md" if (not page.folder or page.folder == "root") else f"{page.folder}/{page.stem}.md"
     rel = _quote_url_path(rel)
     repo = os.environ.get("GITHUB_REPO", "").strip()
+    # install.sh copies .env.example verbatim, so an untouched .env carries the
+    # placeholder your-org/wiki-brain — citation URLs would point at a repo that
+    # can never exist. Treat the placeholder as unconfigured: the wiki://
+    # fallback is honest where a broken GitHub link is not.
+    if repo.lower() == "your-org/wiki-brain":
+        repo = ""
     if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         branch = os.environ.get("GITHUB_BRANCH", "").strip() or _citation_branch(repo)
         branch = quote(branch, safe="/")

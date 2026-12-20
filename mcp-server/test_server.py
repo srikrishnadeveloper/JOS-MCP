@@ -1982,6 +1982,27 @@ Body text
     finally:
         _wmod.asyncio.sleep = _orig_sleep
 
+    # Regression: an empty WIKI_BRAIN_DIR (exactly what .env.example ships)
+    # must fall back to the repo vault — Path("") resolves to ".", which
+    # indexed the entire repo (README/docs/AGENTS.md) as wiki content and
+    # doubled every citation path (wiki/wiki/...). Boot a fresh interpreter
+    # with the exact empty-var condition and inspect the resolution.
+    import subprocess as _sp
+    import sys as _sys
+    _boot = _sp.run(
+        [_sys.executable, "-c",
+         "import os,sys; sys.path.insert(0,'mcp-server'); os.environ['WIKI_BRAIN_DIR']=''; os.environ['GITHUB_TOKEN']=''; os.environ['GITHUB_REPO']=''; "
+         "import importlib.util; spec=importlib.util.spec_from_file_location('srv','mcp-server/server.py'); "
+         "m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m); print('RESOLVED:'+str(m.WIKI_DIR))"],
+        capture_output=True, text=True, cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    )
+    _resolved = next((l[len("RESOLVED:"):] for l in _boot.stdout.splitlines() if l.startswith("RESOLVED:")), "")
+    test(
+        "empty WIKI_BRAIN_DIR falls back to the repo vault, never '.'",
+        _resolved.endswith("/wiki") or _resolved.endswith("\\wiki"),
+        f"resolved to {_resolved!r}; stderr: {_boot.stderr[-200:]}",
+    )
+
     print(f" Results: {PASS}/{TOTAL} passed, {FAIL} failed ({elapsed:.1f}s)")
     print("=" * 60)
     return FAIL == 0
