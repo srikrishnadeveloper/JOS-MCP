@@ -33,11 +33,42 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
+import yaml
 
 log = logging.getLogger("wiki-brain.notion")
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
-_WIKI_DIR = Path(os.environ.get("WIKI_BRAIN_DIR", str(_REPO_ROOT / "wiki")))
+
+
+def _load_dotenv() -> None:
+    """Load repo-local configuration before module-level path resolution."""
+    env_path = _REPO_ROOT / ".env"
+    if not env_path.exists():
+        return
+    for line in env_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip()
+        if not key or not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
+            continue
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        elif value and not value.startswith(("'", '"')):
+            value = re.split(r"\s+#", value, maxsplit=1)[0].rstrip()
+        if key not in os.environ:
+            os.environ[key] = value
+
+
+_load_dotenv()
+
+# An empty WIKI_BRAIN_DIR (the value .env.example ships) means "unset", not
+# the repository root. Path("") otherwise resolves to "." and push scanning
+# walks README/docs/repo internals instead of the vault.
+_WIKI_ENV = os.environ.get("WIKI_BRAIN_DIR", "").strip()
+_WIKI_DIR = Path(_WIKI_ENV) if _WIKI_ENV else _REPO_ROOT / "wiki"
 # State (wiki path -> Notion page id) lives here. Overridable so tests can
 # isolate it and deploys can point it at a writable/persistent location.
 _STATE_DIR = Path(os.environ.get("WIKI_BRAIN_STATE_DIR", str(_REPO_ROOT / ".wiki-brain")))
@@ -91,18 +122,24 @@ def _content_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
+def _parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
+    """Parse line-delimited YAML frontmatter while preserving scalar text.
+
+    BaseLoader keeps timestamps and numeric-looking values as strings, but still
+    parses list structure correctly. A naive split on "---" corrupts documents
+    whose scalar values contain that sequence and cannot unescape quoted text.
+    """
     if not text.startswith("---"):
         return {}, text
-    parts = text.split("---", 2)
-    if len(parts) < 3:
+    match = re.match(r"\A---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|\Z)", text)
+    if not match:
         return {}, text
-    fm: dict[str, str] = {}
-    for line in parts[1].strip().splitlines():
-        if ":" in line:
-            k, _, v = line.partition(":")
-            fm[k.strip()] = v.strip().strip('"')
-    return fm, parts[2].lstrip("\n")
+    try:
+        loaded = yaml.load(match.group(1), Loader=yaml.BaseLoader)
+    except yaml.YAMLError:
+        loaded = None
+    fm = loaded if isinstance(loaded, dict) else {}
+    return {str(k): v for k, v in fm.items()}, text[match.end():].lstrip("\n")
 
 
 def _parse_tags(raw: str) -> list[str]:
@@ -119,25 +156,53 @@ def _parse_tags(raw: str) -> list[str]:
     return tags[:12]
 
 
+def _string_list(raw: Any) -> list[str]:
+    """Normalize YAML list-or-string metadata to bounded strings."""
+    if isinstance(raw, list):
+        return [str(item) for item in raw if item not in (None, "")][:12]
+    if raw in (None, ""):
+        return []
+    return _parse_tags(str(raw))
+
+
+def _yaml_quote(value: Any) -> str:
+    """JSON string escaping is valid YAML double-quoted scalar syntax."""
+    return json.dumps(str(value), ensure_ascii=False)
+
+
 def _wiki_rel_path(path: Path) -> str:
-    """Repo-relative path like wiki/projects/foo.md."""
+    """Canonical sync path like wiki/projects/foo.md.
+
+    Files beneath a custom WIKI_BRAIN_DIR are canonicalized under wiki/ even when
+    that vault happens to live inside the repository checkout; repo-relative
+    fallback is only for legacy repo files outside the configured vault.
+    """
     try:
-        rel = path.relative_to(_REPO_ROOT)
+        rel = path.relative_to(_WIKI_DIR)
+        return f"wiki/{rel.as_posix()}"
+    except ValueError:
+        pass
+    try:
+        return path.relative_to(_REPO_ROOT).as_posix()
     except ValueError:
         rel = path.relative_to(_WIKI_DIR)
         return f"wiki/{rel.as_posix()}"
-    return rel.as_posix()
 
 
 _SAFE_WIKI_REL_RE = re.compile(r"^wiki/[a-z0-9][a-z0-9_/-]*\.md$")
 
 
 def _safe_wiki_path(rel: str) -> Path:
-    """Validate an untrusted repo-relative wiki path (e.g. from Notion) and return its local path."""
+    """Validate an untrusted canonical wiki path and return its local path.
+
+    Paths in Notion stay canonical (`wiki/...`) even when the vault itself is a
+    custom WIKI_BRAIN_DIR outside the repository, so resolve the suffix beneath
+    the configured vault rather than always beneath repo wiki/.
+    """
     if not _SAFE_WIKI_REL_RE.fullmatch(rel) or ".." in rel.split("/") or "//" in rel:
         raise NotionSyncError(f"Rejected unsafe wiki path: {rel!r}")
-    wiki_root = (_REPO_ROOT / "wiki").resolve()
-    local_path = (_REPO_ROOT / rel).resolve()
+    wiki_root = _WIKI_DIR.resolve()
+    local_path = (wiki_root / rel.removeprefix("wiki/")).resolve()
     if not local_path.is_relative_to(wiki_root):
         raise NotionSyncError(f"Rejected wiki path outside wiki/: {rel!r}")
     return local_path
@@ -406,7 +471,7 @@ class NotionSync:
         rel = _wiki_rel_path(path)
         folder = path.parent.name if path.parent != _WIKI_DIR else "root"
         title = fm.get("title") or path.stem.replace("-", " ").title()
-        tags = _parse_tags(fm.get("tags", ""))
+        tags = _string_list(fm.get("tags", ""))
         return {
             "rel": rel,
             "full": text,
@@ -436,10 +501,14 @@ class NotionSync:
         if not db_id:
             raise NotionSyncError("NOTION_DATABASE_ID not set — run: python notion_sync.py setup")
 
-        path = _REPO_ROOT / rel_path
-        if not path.exists():
-            path = _WIKI_DIR / rel_path.removeprefix("wiki/")
-        if not path.exists():
+        configured_path = _WIKI_DIR / rel_path.removeprefix("wiki/")
+        repo_path = _REPO_ROOT / rel_path
+        # The configured vault is authoritative. Repo wiki/ remains a fallback for
+        # legacy/manual paths, but must not shadow custom-vault content at the same
+        # canonical Notion path.
+        candidates = [configured_path] if configured_path == repo_path else [configured_path, repo_path]
+        path = next((candidate for candidate in candidates if candidate.exists()), None)
+        if path is None:
             raise NotionSyncError(f"File not found: {rel_path}")
         resolved = path.resolve()
         wiki_roots = ((_REPO_ROOT / "wiki").resolve(), _WIKI_DIR.resolve())
@@ -525,17 +594,16 @@ class NotionSync:
         _, body = _parse_frontmatter(body)
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         created = fm.get("created_at") or fm.get("created") or now
-        safe_title = title.replace('"', "")
-        lines = ["---", f'title: "{safe_title}"']
-        aliases = _parse_tags(fm.get("aliases", ""))
+        lines = ["---", f"title: {_yaml_quote(title)}"]
+        aliases = _string_list(fm.get("aliases", ""))
         if aliases:
-            al = ", ".join(f'"{a}"' for a in aliases)
+            al = ", ".join(_yaml_quote(a) for a in aliases)
             lines.append(f"aliases: [{al}]")
         if tags:
-            tag_list = ", ".join(f'"{t}"' for t in tags)
+            tag_list = ", ".join(_yaml_quote(t) for t in tags)
             lines.append(f"tags: [{tag_list}]")
-        lines.append(f"created_at: {created}")
-        lines.append(f"updated_at: {now}")
+        lines.append(f"created_at: {_yaml_quote(created)}")
+        lines.append(f"updated_at: {_yaml_quote(now)}")
         lines.append("---\n")
         return "\n".join(lines) + body.rstrip() + "\n"
 
@@ -608,11 +676,17 @@ class NotionSync:
                 full = self._rebuild_wiki_file(
                     title=title, tags=tags, body=body, existing_full=existing
                 )
-                gh_hash = _content_hash(full)
                 entry = self.state.get_page(rel) or {}
+                existing_hash = _content_hash(existing) if existing is not None else None
+                # update_wiki_page normalizes frontmatter/metrics before committing,
+                # so a predictive hash of `full` is not the committed GitHub bytes.
+                # An unchanged pull is instead defined by the two real baselines:
+                # the Notion body hash and the exact local file recorded after the
+                # last synchronized write.
                 if (
                     entry.get("notion_hash") == notion_hash
-                    and entry.get("github_hash") == gh_hash
+                    and existing_hash is not None
+                    and entry.get("github_hash") == existing_hash
                 ):
                     results.append(f"skip {rel} (unchanged)")
                     continue
@@ -635,14 +709,21 @@ class NotionSync:
 
                 stem = Path(rel).stem
                 try:
-                    await writer.update_wiki_page(rel, full, reason="notion sync pull")
+                    write_result = await writer.update_wiki_page(rel, full, reason="notion sync pull")
+                    applied_full = (
+                        write_result.get("written_content")
+                        if isinstance(write_result, dict) and isinstance(write_result.get("written_content"), str)
+                        else full
+                    )
                 except GitHubWriteError as e:
                     if "not found" not in str(e).lower():
                         raise
                     await writer.put_file(rel, full, f"notion sync: create {stem}")
+                    applied_full = full
 
+                gh_hash = _content_hash(applied_full)
                 local_path.parent.mkdir(parents=True, exist_ok=True)
-                local_path.write_text(full, encoding="utf-8")
+                local_path.write_text(applied_full, encoding="utf-8")
 
                 self.state.set_page(
                     rel,
@@ -719,18 +800,6 @@ async def delete_file_if_configured(rel_path: str) -> str | None:
         return None
     sync = NotionSync()
     return await sync.delete_file(rel_path)
-
-
-def _load_dotenv() -> None:
-    env_path = _REPO_ROOT / ".env"
-    if not env_path.exists():
-        return
-    for line in env_path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        k, _, v = line.partition("=")
-        os.environ.setdefault(k.strip(), v.strip())
 
 
 async def _main_async(args: argparse.Namespace) -> int:

@@ -86,6 +86,49 @@ def test_rebuild_wiki_file():
     test("no stacked frontmatter", full2.count("---") == 2)
     test("real body survives", "# Real body" in full2)
 
+    malformed_body = "---\ntitle: [unclosed\n---\n# Real body\n"
+    malformed_full = sync._rebuild_wiki_file(
+        title="Recovered",
+        tags=["demo"],
+        body=malformed_body,
+        existing_full=None,
+    )
+    test("malformed embedded frontmatter not stacked", malformed_full.count("---") == 2)
+    test("malformed embedded frontmatter body survives", "# Real body" in malformed_full)
+    test("malformed embedded frontmatter removed", "title: [unclosed" not in malformed_full)
+
+    # Quotes and backslashes are meaningful user content, not YAML punctuation
+    # to strip. JSON-style double-quoted scalars are valid YAML and preserve both.
+    quoted = sync._rebuild_wiki_file(
+        title='The "Best" Thing',
+        tags=['demo', 'weird"tag'],
+        body="body",
+        existing_full=None,
+    )
+    test("title quotes preserved", 'The \\"Best\\" Thing' in quoted or 'The "Best" Thing' in quoted)
+    import yaml as _yaml
+    quoted_fm = _yaml.safe_load(quoted.split("---", 2)[1])
+    test("title round-trips exactly", quoted_fm["title"] == 'The "Best" Thing')
+    test("tag quotes round-trip exactly", quoted_fm["tags"] == ['demo', 'weird"tag'])
+
+    backslash = sync._rebuild_wiki_file(
+        title="Back \\ slash",
+        tags=["demo"],
+        body="body",
+        existing_full=None,
+    )
+    backslash_fm = _yaml.safe_load(backslash.split("---", 2)[1])
+    test("backslashes round-trip exactly", backslash_fm["title"] == "Back \\ slash")
+
+    created = sync._rebuild_wiki_file(
+        title="Created",
+        tags=[],
+        body="body",
+        existing_full='---\ncreated_at: "a: b"\n---\nbody\n',
+    )
+    created_fm = _yaml.safe_load(created.split("---", 2)[1])
+    test("created timestamp scalar round-trips exactly", created_fm["created_at"] == "a: b")
+
 
 def test_wiki_rel_path(tmp: Path):
     print("\n4. Path helpers")
@@ -97,6 +140,24 @@ def test_wiki_rel_path(tmp: Path):
         test("rel path", rel == "wiki/projects/a.md")
         files = ns._iter_wiki_files()
         test("iter wiki", len(files) == 1)
+
+    custom = tmp / "custom-vault"
+    custom.mkdir()
+    (custom / "projects").mkdir()
+    custom_file = custom / "projects" / "a.md"
+    custom_file.write_text("# custom\n", encoding="utf-8")
+    with patch.object(ns, "_REPO_ROOT", tmp), patch.object(ns, "_WIKI_DIR", custom):
+        test(
+            "custom vault rel path stays canonical",
+            ns._wiki_rel_path(custom_file) == "wiki/projects/a.md",
+            ns._wiki_rel_path(custom_file),
+        )
+        safe = ns._safe_wiki_path("wiki/projects/a.md")
+        test(
+            "safe wiki path follows custom WIKI_BRAIN_DIR",
+            safe == (custom / "projects" / "a.md").resolve(),
+            f"resolved {safe}",
+        )
 
 
 def test_sync_state(tmp: Path):
@@ -170,6 +231,34 @@ async def test_push_resolves_path_from_notion(tmp: Path):
         test("indexed from notion", state.get_page("wiki/x.md") is not None)
         test("used update not create", mock_client.replace_markdown.await_count == 1)
         test("no duplicate create", mock_client.create_db_page.await_count == 0)
+
+
+
+async def test_push_prefers_custom_vault_over_repo_shadow(tmp: Path):
+    print("\n6b. Push resolves canonical paths in the configured vault first")
+    base = tmp / "push_shadow_case"
+    repo_wiki = base / "wiki" / "topics"
+    custom = base / "custom-vault"
+    custom_topics = custom / "topics"
+    repo_wiki.mkdir(parents=True)
+    custom_topics.mkdir(parents=True)
+    (repo_wiki / "test.md").write_text("---\ntitle: Repo Shadow\n---\nrepo body\n", encoding="utf-8")
+    (custom_topics / "test.md").write_text("---\ntitle: Custom Vault\n---\ncustom body\n", encoding="utf-8")
+    state = ns.SyncState(base / "state.json")
+    state.set_database_id("db-1")
+
+    mock_client = MagicMock()
+    mock_client.query_database = AsyncMock(return_value=[])
+    mock_client.create_db_page = AsyncMock(return_value="page-1")
+    mock_client.replace_markdown = AsyncMock(return_value=None)
+
+    with patch.object(ns, "_REPO_ROOT", base), patch.object(ns, "_WIKI_DIR", custom):
+        sync = ns.NotionSync(client=mock_client, state=state)
+        result = await sync.push_file("wiki/topics/test.md")
+
+    test("custom vault push succeeds", result.startswith("created"), result)
+    pushed = mock_client.replace_markdown.await_args[0][1]
+    test("custom vault body pushed", "custom body" in pushed and "repo body" not in pushed, pushed)
 
 
 
@@ -276,6 +365,93 @@ async def test_pull_uses_put_file_for_new(tmp: Path):
         put_content = mock_writer.put_file.await_args[0][1]
         test("full file has frontmatter", put_content.startswith("---"))
         test("full file has body", "# Hello" in put_content)
+
+
+def _mock_notion_page(rel: str, title: str = "Pulled Page"):
+    return {
+        "id": "n-page",
+        "properties": {
+            "Name": {"type": "title", "title": [{"plain_text": title}]},
+            "Folder": {"type": "rich_text", "rich_text": [{"plain_text": "topics"}]},
+            "Path": {"type": "rich_text", "rich_text": [{"plain_text": rel}]},
+            "Tags": {"type": "multi_select", "multi_select": []},
+        },
+    }
+
+
+async def test_pull_uses_writer_written_content(tmp: Path):
+    print("\n8b. Pull records the writer-transformed GitHub content")
+    base = tmp / "pull_applied_case"
+    wiki = base / "wiki" / "topics"
+    wiki.mkdir(parents=True)
+    rel = "wiki/topics/pulled.md"
+    original = "---\ntitle: Pulled Page\nword_count: 2\n---\nold body\n"
+    (wiki / "pulled.md").write_text(original, encoding="utf-8")
+    state = ns.SyncState(base / "state.json")
+    state.set_database_id("db-1")
+    state.set_page(rel, {
+        "notion_page_id": "n-page",
+        "github_hash": ns._content_hash(original),
+        "notion_hash": ns._content_hash("old body\n"),
+    })
+
+    mock_client = MagicMock()
+    mock_client._prop_text = ns.NotionClient._prop_text
+    mock_client._prop_tags = ns.NotionClient._prop_tags
+    mock_client.query_database = AsyncMock(return_value=[_mock_notion_page(rel)])
+    mock_client.get_markdown = AsyncMock(return_value="# New body\n")
+
+    transformed = "---\ntitle: Pulled Page\nword_count: 3\nupdated_at: 2026-01-01T00:00:00Z\n---\n# New body\n"
+    mock_writer = MagicMock()
+    mock_writer.update_wiki_page = AsyncMock(return_value={"written_content": transformed})
+    mock_writer.put_file = AsyncMock(return_value={})
+
+    with patch.object(ns, "_REPO_ROOT", base), patch.object(ns, "_WIKI_DIR", base / "wiki"):
+        with patch("writer.get_writer", return_value=mock_writer):
+            sync = ns.NotionSync(client=mock_client, state=state)
+            results = await sync.pull_all()
+
+    test("pull with transformed content succeeds", any("pulled" in r for r in results), str(results))
+    test("local file mirrors writer-applied GitHub content", (wiki / "pulled.md").read_text(encoding="utf-8") == transformed)
+    entry = state.get_page(rel) or {}
+    test("state github hash mirrors writer-applied content", entry.get("github_hash") == ns._content_hash(transformed))
+
+
+async def test_pull_skips_unchanged_even_when_writer_enriches_frontmatter(tmp: Path):
+    print("\n8c. Pull skip compares the real local baseline, not predictive frontmatter")
+    base = tmp / "pull_skip_case"
+    wiki = base / "wiki" / "topics"
+    wiki.mkdir(parents=True)
+    rel = "wiki/topics/pulled.md"
+    body = "# Same body\n"
+    enriched = "---\ntitle: Pulled Page\nword_count: 3\nsummary: Same body\n---\n# Same body\n"
+    (wiki / "pulled.md").write_text(enriched, encoding="utf-8")
+    state = ns.SyncState(base / "state.json")
+    state.set_database_id("db-1")
+    state.set_page(rel, {
+        "notion_page_id": "n-page",
+        "github_hash": ns._content_hash(enriched),
+        "notion_hash": ns._content_hash(body),
+    })
+
+    mock_client = MagicMock()
+    mock_client._prop_text = ns.NotionClient._prop_text
+    mock_client._prop_tags = ns.NotionClient._prop_tags
+    mock_client.query_database = AsyncMock(return_value=[_mock_notion_page(rel)])
+    mock_client.get_markdown = AsyncMock(return_value=body)
+
+    mock_writer = MagicMock()
+    mock_writer.update_wiki_page = AsyncMock(return_value={})
+    mock_writer.put_file = AsyncMock(return_value={})
+
+    with patch.object(ns, "_REPO_ROOT", base), patch.object(ns, "_WIKI_DIR", base / "wiki"):
+        with patch("writer.get_writer", return_value=mock_writer):
+            sync = ns.NotionSync(client=mock_client, state=state)
+            results = await sync.pull_all()
+
+    test("unchanged pull skips", any("skip" in r and "unchanged" in r for r in results), str(results))
+    test("unchanged pull does not write GitHub", mock_writer.update_wiki_page.await_count == 0 and mock_writer.put_file.await_count == 0)
+
 
 
 async def test_pull_rejects_unsafe_paths(tmp: Path):
@@ -411,14 +587,62 @@ def main() -> bool:
         test_sync_state(tmp)
         asyncio.run(test_push_skips_unchanged(tmp))
         asyncio.run(test_push_resolves_path_from_notion(tmp))
+        asyncio.run(test_push_prefers_custom_vault_over_repo_shadow(tmp))
         test_pull_conflict_guard()
         asyncio.run(test_pull_does_not_overwrite_unmapped_existing_page(tmp))
         asyncio.run(test_pull_uses_put_file_for_new(tmp))
+        asyncio.run(test_pull_uses_writer_written_content(tmp))
+        asyncio.run(test_pull_skips_unchanged_even_when_writer_enriches_frontmatter(tmp))
         asyncio.run(test_pull_rejects_unsafe_paths(tmp))
         asyncio.run(test_push_rejects_outside_wiki(tmp))
 
     asyncio.run(test_notion_client_retries_429())
     test_resolve_api_base()
+
+    # Empty WIKI_BRAIN_DIR is what .env.example ships. In notion_sync the same
+    # blank-as-cwd trap fixed in server.py would scan the repository instead of
+    # the vault; verify module boot resolution directly in a fresh interpreter.
+    import subprocess as _sp
+    import sys as _sys
+    boot = _sp.run(
+        [_sys.executable, "-c",
+         "import os,sys; sys.path.insert(0,'mcp-server'); os.environ['WIKI_BRAIN_DIR']=''; "
+         "import importlib.util; spec=importlib.util.spec_from_file_location('ns','mcp-server/notion_sync.py'); "
+         "m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m); print('RESOLVED:'+str(m._WIKI_DIR))"],
+        capture_output=True, text=True, cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    )
+    resolved = next((l[len("RESOLVED:"):] for l in boot.stdout.splitlines() if l.startswith("RESOLVED:")), "")
+    test(
+        "empty WIKI_BRAIN_DIR in notion sync falls back to repo vault",
+        resolved.endswith("/wiki") or resolved.endswith("\\wiki"),
+        f"resolved to {resolved!r}; stderr: {boot.stderr[-200:]}",
+    )
+
+    # .env must be loaded before module-level WIKI_BRAIN_DIR resolution. Use a
+    # temporary copy because _REPO_ROOT is derived from the module location.
+    import shutil as _shutil
+    with tempfile.TemporaryDirectory() as env_td:
+        env_root = Path(env_td)
+        (env_root / "mcp-server").mkdir()
+        custom_wiki = env_root / "custom-vault"
+        custom_wiki.mkdir()
+        _shutil.copy(Path(__file__).parent / "notion_sync.py", env_root / "mcp-server" / "notion_sync.py")
+        (env_root / ".env").write_text(f"WIKI_BRAIN_DIR={custom_wiki}\n", encoding="utf-8")
+        child_env = os.environ.copy()
+        child_env.pop("WIKI_BRAIN_DIR", None)
+        env_boot = _sp.run(
+            [_sys.executable, "-c",
+             "import sys; sys.path.insert(0,'mcp-server'); import importlib.util; "
+             "spec=importlib.util.spec_from_file_location('ns','mcp-server/notion_sync.py'); "
+             "m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m); print('RESOLVED:'+str(m._WIKI_DIR))"],
+            capture_output=True, text=True, cwd=env_root, env=child_env,
+        )
+        env_resolved = next((l[len("RESOLVED:"):] for l in env_boot.stdout.splitlines() if l.startswith("RESOLVED:")), "")
+        test(
+            ".env custom WIKI_BRAIN_DIR is honored at module import",
+            env_resolved == str(custom_wiki),
+            f"resolved to {env_resolved!r}, expected {str(custom_wiki)!r}; stderr: {env_boot.stderr[-200:]}",
+        )
 
     # dry-run discipline: plans without mutations, real runs mutate, reruns skip
     async def test_dry_run(tmp2):
