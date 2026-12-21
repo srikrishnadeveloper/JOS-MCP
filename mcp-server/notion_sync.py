@@ -517,6 +517,12 @@ class NotionSync:
         existing_full: str | None = None,
     ) -> str:
         fm, _ = _parse_frontmatter(existing_full or "")
+        # Defence against duplicate-frontmatter corruption: if the incoming
+        # body itself starts with a YAML block (e.g. a Notion page whose content
+        # once captured full markdown including frontmatter), strip it — wrapping
+        # it in a fresh block would produce the stacked-frontmatter pages seen
+        # in production corruption.
+        _, body = _parse_frontmatter(body)
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         created = fm.get("created_at") or fm.get("created") or now
         safe_title = title.replace('"', "")

@@ -73,6 +73,19 @@ def test_rebuild_wiki_file():
     test("has body", "# Body" in full)
     test("has updated_at", "updated_at:" in full)
 
+    # Regression: a body that itself starts with a YAML block must not produce
+    # stacked frontmatter — this corruption was observed in production when a
+    # Notion page body captured full markdown including frontmatter.
+    corrupted_body = "---\ntitle: \"MongoDB\"\n---\n# Real body\n"
+    full2 = sync._rebuild_wiki_file(
+        title="MongoDB",
+        tags=["demo"],
+        body=corrupted_body,
+        existing_full=None,
+    )
+    test("no stacked frontmatter", full2.count("---") == 2)
+    test("real body survives", "# Real body" in full2)
+
 
 def test_wiki_rel_path(tmp: Path):
     print("\n4. Path helpers")
