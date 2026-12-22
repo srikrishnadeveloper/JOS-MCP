@@ -1,0 +1,42 @@
+name: Write round-trip scheduler
+
+# Scheduling support for write-path verification only. This workflow performs
+# no Render health probe and generates no Render traffic; it merely uses the
+# GitHub Actions API to dispatch write-roundtrip when the last success is stale.
+# The health keep-warm loop that previously carried this responsibility was
+# removed because it burned the shared free-tier instance-hour budget.
+
+on:
+  schedule:
+    # A few fixed six-hour opportunities make one daily dispatch resilient to
+    # GitHub cron drops without creating product/backend traffic.
+    - cron: '11 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  dispatch-if-stale:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch write round-trip if stale
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          last=$(gh api "repos/${{ github.repository }}/actions/workflows/write-roundtrip.yml/runs?status=success&per_page=1" --jq '.workflow_runs[0].created_at // empty' 2>/dev/null || true)
+          now=$(date +%s)
+          if [ -n "$last" ]; then
+            last_ts=$(date -d "$last" +%s 2>/dev/null || echo 0)
+            age=$(( now - last_ts ))
+          else
+            age=99999
+          fi
+          echo "last successful round-trip age: ${age}s"
+          if [ "$age" -gt 82800 ]; then
+            echo "stale (>23h) — dispatching write round-trip"
+            gh api -X POST "repos/${{ github.repository }}/actions/workflows/write-roundtrip.yml/dispatches" -f ref=main
+          else
+            echo "fresh — nothing to do"
+          fi

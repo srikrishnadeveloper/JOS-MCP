@@ -1,52 +1,24 @@
-name: Keep backend warm
+name: Wiki Brain health diagnostic
 
-# Render's free tier suspends the service after ~15 minutes idle, and the next
-# caller pays a 30-60s cold start. Read-only health probe; warns instead of
-# failing so a suspended service does not spam failure notifications.
+# Manual diagnostic only. The former 12-minute schedule suppressed Render's
+# free-tier sleep behavior 24/7 and burned the finite account-level
+# instance-hour budget without user traffic. Write round-trip verification is
+# a separate product test and must not depend on a health keep-alive loop.
 
 on:
-  schedule:
-    - cron: '*/12 * * * *'
   workflow_dispatch:
 
 permissions:
-  actions: write  # dispatch write-roundtrip when its throttled cron starves
   contents: read
 
 jobs:
   ping:
     runs-on: ubuntu-latest
     steps:
-      - name: Ping health
+      - name: Probe health once
         run: |
           status=$(curl -s -o /dev/null -w "%{http_code}" -m 120 "https://wiki-brain-mcp.onrender.com/health")
           echo "health status: $status"
           if [ "$status" != "200" ]; then
             echo "::warning::wiki-brain health returned $status"
-          fi
-
-      - name: Dispatch write round-trip if stale
-        # The daily 03:53 UTC cron on write-roundtrip.yml is heavily throttled
-        # by GitHub's scheduler (observed: never fired naturally; even this
-        # 12-minute cron fires every ~3h). workflow_dispatch is the documented
-        # exception to the GITHUB_TOKEN recursion guard, so the scheduler that
-        # demonstrably fires can drive the verification that matters. Staleness
-        # check keeps it to roughly once a day, not every ping.
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          last=$(gh api "repos/${{ github.repository }}/actions/workflows/write-roundtrip.yml/runs?status=success&per_page=1" --jq '.workflow_runs[0].created_at // empty' 2>/dev/null || true)
-          now=$(date +%s)
-          if [ -n "$last" ]; then
-            last_ts=$(date -d "$last" +%s 2>/dev/null || echo 0)
-            age=$(( now - last_ts ))
-          else
-            age=99999
-          fi
-          echo "last successful round-trip age: ${age}s"
-          if [ "$age" -gt 82800 ]; then
-            echo "stale (>23h) — dispatching write round-trip"
-            gh api -X POST "repos/${{ github.repository }}/actions/workflows/write-roundtrip.yml/dispatches" -f ref=main
-          else
-            echo "fresh — nothing to do"
           fi
