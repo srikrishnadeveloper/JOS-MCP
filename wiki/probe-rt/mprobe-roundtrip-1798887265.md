@@ -1,15 +1,11 @@
 ---
-title: Roundtrip Probe
-created_at: '2027-01-02T10:54:25Z'
-updated_at: '2027-01-02T10:54:50Z'
+created_at: 2027-01-02T10:54:52Z
+updated_at: 2027-01-02T10:54:52Z
 created: 2027-01-02
-updated: '2027-01-02'
-word_count: 10
-char_count: 83
+updated: 2027-01-02
+word_count: 4
+char_count: 35
 heading_count: 0
-summary: Updated probe.
+summary: "ROUNDTRIPMARKER-ALPHA batch-updated."
 ---
-Updated probe.
-
-ROUNDTRIPMARKER-ALPHA survives update.
-ROUNDTRIPMARKER-BRAVO update-added.
+ROUNDTRIPMARKER-ALPHA batch-updated.
