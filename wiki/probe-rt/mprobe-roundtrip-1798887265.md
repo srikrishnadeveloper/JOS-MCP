@@ -7,6 +7,10 @@ word_count: 10
 char_count: 80
 heading_count: 2
 summary: ROUNDTRIPMARKER-ALPHA batch-updated.
+tags:
+- rt-meta-tag
+aliases:
+- rt meta alias
 ---
 ROUNDTRIPMARKER-ALPHA batch-updated.
 
